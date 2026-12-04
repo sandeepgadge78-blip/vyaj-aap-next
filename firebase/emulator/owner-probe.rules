@@ -1,0 +1,16 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Synthetic read-only probe. Not a deployment ruleset.
+    match /users/{uid}/securityProbe/demo {
+      allow get: if request.auth != null
+        && uid == 'demo-owner' && request.auth.uid == uid
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider in ['password', 'google.com'];
+      allow list, write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
