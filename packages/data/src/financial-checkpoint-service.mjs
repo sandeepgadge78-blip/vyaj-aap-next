@@ -1,4 +1,5 @@
 import {copyCheckpoint,copyLog,openCheckpoint,sealCheckpoint,checkpointAnchor} from './browser-checkpoint.mjs';
+import {copyFinancialCommands} from './command-copy.mjs';
 function anchorRequired(v){if(typeof v!=='string'||!/^[a-f0-9]{64}$/.test(v))throw new Error('ANCHOR_REQUIRED');return v;}
 function id(v){if(typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v))throw new RangeError('ID');return v;}
 function sameLog(a,b){return a.length===b.length&&a.every((w,i)=>w===b[i]);}
@@ -20,7 +21,7 @@ export class FinancialCheckpointService{
   commit(events,expectedRevision,expectedAnchor){return this.#run(async()=>{
     // async read आधी caller चा payload detached ठेवा.
     if(!Array.isArray(events)||events.length<1||events.length>64||typeof expectedRevision!=='bigint'||expectedRevision<0n)throw new RangeError('COMMAND');
-    const commands=structuredClone(events),{row,state,ledger}=await this.#read(expectedAnchor);
+    const commands=copyFinancialCommands(events),{row,state,ledger}=await this.#read(expectedAnchor);
     const result=ledger.commit(commands,expectedRevision),next=copyLog(ledger.snapshot());
     if(!Number.isSafeInteger(result.posted)||result.posted<0||!Number.isSafeInteger(result.duplicates)||result.duplicates<0||result.posted+result.duplicates!==commands.length||next.length!==state.log.length+result.posted||result.revision!==BigInt(next.length)||!state.log.every((w,i)=>w===next[i]))throw new Error('NON_APPEND');
     this.#replay(next);this.#guard();if(result.posted===0)return Object.freeze({posted:0,duplicates:result.duplicates,revision:result.revision,anchor:state.anchor});
