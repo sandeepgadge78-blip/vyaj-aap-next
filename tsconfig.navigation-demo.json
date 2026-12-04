@@ -1,0 +1,4 @@
+{
+  "compilerOptions": {"target":"ES2022","module":"ES2022","moduleResolution":"Bundler","strict":true,"noUncheckedIndexedAccess":true,"exactOptionalPropertyTypes":true,"noEmitOnError":true,"rootDir":"apps/web/src","outDir":"dist/navigation-demo"},
+  "include":["apps/web/src/navigation/*.ts","apps/web/src/demo/*.ts"]
+}
