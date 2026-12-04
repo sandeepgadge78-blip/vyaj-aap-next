@@ -1,7 +1,7 @@
 """स्थानिक Chromium मध्ये प्रत्यक्ष Browser history चाचण्या; बाह्य सेवा नाहीत."""
-import base64
 import pathlib
 import unittest
+import base64
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = pathlib.Path(__file__).resolve().parents[2] / 'dist/navigation-demo'
@@ -147,7 +147,6 @@ class BrowserTests(unittest.TestCase):
         self.screen('home')
 
     def test_back_reaches_prior_history_entry(self):
-        # स्वतंत्र HTTP navigation नाही; आधीची same-document entry गाठता येते का ते तपासा.
         prior = self.context.new_page()
         try:
             prior.evaluate("history.replaceState({outside:true}, ''); history.pushState(null, '')")
@@ -161,6 +160,25 @@ class BrowserTests(unittest.TestCase):
             expect(prior.get_by_test_id('open-demo')).to_be_visible()
         finally:
             prior.close()
+
+    def test_nine_menu_groups_and_all_routes(self):
+        self.click('menu')
+        self.assertEqual(self.page.locator('dialog details').count(), 9)
+        ids = self.page.locator('dialog button[data-testid^="route-"]').evaluate_all('(els)=>els.map(e=>e.dataset.testid)')
+        self.assertEqual(len(set(ids)), 10)
+        self.assertEqual(len(ids), 10)
+        self.click('close-overlay')
+
+    def test_amount_mask_across_routes(self):
+        self.click('privacy')
+        expect(self.page.get_by_test_id('screen')).not_to_contain_text('₹65,000')
+        self.click('route-customers')
+        self.click('customer-demo')
+        expect(self.page.get_by_test_id('screen')).not_to_contain_text('₹6,500')
+        self.click('tab-principal')
+        expect(self.page.get_by_test_id('screen')).not_to_contain_text('₹65,000')
+        self.click('privacy')
+        expect(self.page.get_by_test_id('screen')).to_contain_text('₹65,000')
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
