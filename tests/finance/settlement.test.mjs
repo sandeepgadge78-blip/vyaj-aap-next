@@ -1,0 +1,18 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {settlementQuote} from '../../dist/finance/settlement.js';
+import {PrincipalTimeline} from '../../dist/finance/terms.js';
+import {parseRate,parseRupees} from '../../dist/finance/core.js';
+const p=parseRupees;
+const terms=(extra={})=>({rate:parseRate('10'),period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null,...extra});
+const view=(extra={})=>new PrincipalTimeline(p('65000'),'2026-12',terms(extra)).view('2026-12');
+const quote=(extra={})=>settlementQuote({month:view(),startDate:'2026-12-01',asOf:'2026-12-15',paidCurrent:p('1000'),pastDue:p('2000'),lateFee:p('100'),wallet:p('5000'),proration:'assessed-month',...extra});
+test('full and prorated settlement separate paid, fees and wallet',()=>{const q=quote();assert.equal(q.daysElapsed,15);assert.equal(q.full.payable,p('67600'));assert.equal(q.proRata.interest,p('3145.16'));assert.equal(q.proRata.payable,p('64245.16'));});
+test('start mid-month inclusive first day, no before-start quote',()=>{const q=quote({startDate:'2026-12-15'});assert.equal(q.daysElapsed,1);assert.equal(q.proRata.interest,p('209.68'));assert.throws(()=>quote({startDate:'2026-12-16'}));});
+test('last day full and prorata agree for full month',()=>{const q=quote({asOf:'2026-12-31'});assert.deepEqual(q.full,q.proRata);});
+test('paid excess and wallet surplus visible, not automatic refund',()=>{const q=quote({paidCurrent:p('7000'),wallet:p('100000')});assert.equal(q.full.excessPaid,p('500'));assert.equal(q.full.payable,0n);assert.equal(q.full.walletRemaining,p('32900'));assert.equal(q.proRata.excessPaid,p('3854.84'));});
+test('rate-days actual daily and annual calculations',()=>{const daily=quote({month:view({period:'daily',rate:parseRate('1')}),proration:'rate-days'});assert.equal(daily.proRata.interest,p('9750'));const annual=quote({month:view({period:'yearly',rate:parseRate('10')}),proration:'rate-days'});assert.equal(annual.proRata.interest,p('267.12'));});
+test('fixed and locked amounts cannot use rate-days',()=>{assert.throws(()=>quote({month:view({fixedMonthly:100n}),proration:'rate-days'}),/RATE_DAYS_UNSUPPORTED/);assert.throws(()=>quote({month:{...view({period:'daily'}),locked:true},proration:'rate-days'}));assert.throws(()=>quote({month:{...view({period:'daily'}),interest:1n},proration:'rate-days'}),/ASSESSMENT_MISMATCH/);});
+test('leap February and prior start',()=>{const m=new PrincipalTimeline(p('29000'),'2024-01',terms()).view('2024-02');const q=quote({month:m,startDate:'2024-01-02',asOf:'2024-02-10'});assert.equal(q.daysInMonth,29);assert.equal(q.proRata.interest,p('1000'));});
+test('reject invalid data and overflow',()=>{for(const e of [{asOf:'2026-12-32'},{asOf:'2027-01-01'},{wallet:-1n},{paidCurrent:-1n},{proration:'unknown'},{month:{...view(),days:30}},{pastDue:10n**24n-1n}])assert.throws(()=>quote(e));});
+test('quote immutable and does not mutate timeline',()=>{const l=new PrincipalTimeline(p('65000'),'2026-12',terms());const m=l.view('2026-12');const q=quote({month:m});assert.throws(()=>q.full.payable=0n);assert.equal(l.revision,0n);assert.deepEqual(l.view('2026-12'),m);});
