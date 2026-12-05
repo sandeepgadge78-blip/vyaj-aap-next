@@ -107,3 +107,100 @@ test('a closed handle cancels its timer; a newly authorized session catches up o
   assert.equal((await f.call(next,'schedule',secret)).status,'not-due');
   assert.equal((await f.call(next,'previewCopy',now+2*fiveHours,secret)).afterPendingLiquidPaise,amount);
 });
+
+test('half-monthly 15th checkpoint, toggle and month-transition permanent promotion',async t=>{
+  const {f,p,now,initial,secret}=await setup(t);
+  assert.equal((await f.call(p,'schedule',secret)).status,'saved');
+  await f.call(p,'stopSchedule');
+  let st=await f.call(p,'vaultStatus');
+  assert.equal(st.halfMonthlyEnabled,true);
+  assert.deepEqual(Object.keys(st.halfMonthlyMonths),[]);
+  // १५ डिसेंबर (IST) रोजी बदल नसला तरी half-monthly checkpoint नोंदवला जातो.
+  const dec15=Date.UTC(2026,11,15,6,0,0);
+  await p.clock.setFixedTime(new Date(dec15));
+  assert.equal((await f.call(p,'schedule',secret)).status,'unchanged');
+  await f.call(p,'stopSchedule');
+  st=await f.call(p,'vaultStatus');
+  assert.equal(st.halfMonthlyMonths['2026-12'].time,now);
+  // जानेवारी २०२७ मध्ये प्रवेश करताच डिसेंबरची पडताळलेली प्रत monthly-permanent होते.
+  await f.call(p,'commit',initial.anchor,'dec-pay',0n);
+  const dec20=Date.UTC(2026,11,20,6,0,0);
+  await p.clock.setFixedTime(new Date(dec20));
+  assert.equal((await f.call(p,'schedule',secret)).status,'saved');
+  await f.call(p,'stopSchedule');
+  const jan01=Date.UTC(2027,0,1,6,0,0);
+  await p.clock.setFixedTime(new Date(jan01));
+  assert.equal((await f.call(p,'schedule',secret)).status,'unchanged');
+  await f.call(p,'stopSchedule');
+  st=await f.call(p,'vaultStatus');
+  assert.equal(st.permanentMonths['2026-12'].time,dec20);
+  assert.equal(st.permanentMonths['2026-12'].pendingEvents,0);
+  // half-monthly बंद केल्यावर १५ जानेवारीला checkpoint तयार होत नाही.
+  await assert.rejects(f.call(p,'configureRetention',secret,false,false),/CRITICAL_DENIED/);
+  await f.call(p,'configureRetention',secret,false);
+  const jan15=Date.UTC(2027,0,15,6,0,0);
+  await p.clock.setFixedTime(new Date(jan15));
+  assert.equal((await f.call(p,'schedule',secret)).status,'unchanged');
+  await f.call(p,'stopSchedule');
+  st=await f.call(p,'vaultStatus');
+  assert.equal(st.halfMonthlyEnabled,false);
+  assert.equal(st.halfMonthlyMonths['2027-01'],undefined);
+});
+
+test('pending event blocks automatic promotion and unsafe monthly prune',async t=>{
+  const {f,p,initial,secret}=await setup(t);
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  await f.call(p,'failNext','replace');
+  await assert.rejects(f.call(p,'commit',initial.anchor),/TEST_INTERRUPTED/);
+  const dec20=Date.UTC(2026,11,20,6,0,0);
+  await p.clock.setFixedTime(new Date(dec20));
+  assert.equal((await f.call(p,'schedule',secret)).status,'saved');
+  await f.call(p,'stopSchedule');
+  const jan02=Date.UTC(2027,0,2,6,0,0);
+  await p.clock.setFixedTime(new Date(jan02));
+  assert.equal((await f.call(p,'schedule',secret)).status,'unchanged');
+  await f.call(p,'stopSchedule');
+  const st=await f.call(p,'vaultStatus');
+  assert.equal(st.permanentMonths['2026-12'],undefined);
+  await assert.rejects(f.call(p,'pruneMonth',secret,'2026-12'),/VAULT_PERMANENT_REQUIRED/);
+  await assert.rejects(f.call(p,'finalizeMonth',secret,'2026-12',true),/VAULT_PENDING_UNSAFE/);
+  assert.deepEqual(await f.call(p,'listCopies'),[dec20,start+1000]);
+});
+
+test('verified monthly-permanent allows safe pruning while preserving emergency, manual and other months',async t=>{
+  const {f,p,now,initial,secret}=await setup(t);
+  assert.equal((await f.call(p,'schedule',secret)).status,'saved');
+  await f.call(p,'stopSchedule');
+  const r1=await f.call(p,'commit',initial.anchor,'p1',0n);
+  const dec10=Date.UTC(2026,11,10,6,0,0);
+  await p.clock.setFixedTime(new Date(dec10));
+  assert.equal((await f.call(p,'schedule',secret)).status,'saved');
+  await f.call(p,'stopSchedule');
+  const emerg=await f.call(p,'saveProtectedCopy',secret,'emergency');
+  const manual=await f.call(p,'saveProtectedCopy',secret,'manual');
+  const dec25=Date.UTC(2026,11,25,6,0,0);
+  await p.clock.setFixedTime(new Date(dec25));
+  await f.call(p,'commit',r1.anchor,'p2',1n);
+  assert.equal((await f.call(p,'schedule',secret)).status,'saved');
+  await f.call(p,'stopSchedule');
+  // नवीन महिन्यातील प्रत सेव्ह झाल्यावर डिसेंबरची जुनी working व half-monthly प्रत मोकळी होते.
+  const jan05=Date.UTC(2027,0,5,6,0,0);
+  await p.clock.setFixedTime(new Date(jan05));
+  assert.equal((await f.call(p,'schedule',secret)).status,'unchanged');
+  await f.call(p,'stopSchedule');
+  const finalized=await f.call(p,'finalizeMonth',secret,'2026-12',false);
+  // बनावट प्रत असल्यास prune अयशस्वी होऊन काहीही हटवले जात नाही.
+  await f.call(p,'tamperVaultCopy',finalized.time);
+  await assert.rejects(f.call(p,'pruneMonth',secret,'2026-12'),/VAULT_INTEGRITY/);
+  assert.equal((await f.call(p,'listCopies')).includes(now),true);
+  // नवीन अस्सल monthly-permanent तयार करून साफसफाई करा.
+  const cleanFinal=await f.call(p,'finalizeMonth',secret,'2026-12',true);
+  assert.deepEqual(cleanFinal.deletedTimes.sort(),[now,dec10].sort());
+  const remaining=await f.call(p,'listCopies');
+  assert.equal(remaining.includes(cleanFinal.time),true);
+  assert.equal(remaining.includes(emerg.time),true);
+  assert.equal(remaining.includes(manual.time),true);
+  assert.equal(remaining.includes(dec25),true);
+  assert.equal((await f.call(p,'previewCopy',cleanFinal.time,secret)).confirmedEvents,2);
+  assert.equal((await f.call(p,'previewCopy',emerg.time,secret)).confirmedEvents,1);
+});

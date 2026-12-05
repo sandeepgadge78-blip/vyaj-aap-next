@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "lint": "eslint packages tests",
     "test:finance": "node --test tests/finance/*.test.mjs",
     "test:data": "node --test tests/data/*.test.mjs"
   }

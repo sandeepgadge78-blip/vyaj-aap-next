@@ -12,6 +12,11 @@ Web financial service च्या `backup` API मधून एका माल
 
 `await vault.list()` सर्वांत नवीन वेळेपासून जास्तीत जास्त 50 प्रतींच्या millisecond timestamps देते. पुढील पानासाठी शेवटची वेळ `list(before)` ला द्या. निवडलेल्या वेळेसाठी `prepareDownload(time)` फाइलचा SHA-256 पडताळते. त्या plan साठी स्वतंत्र export permit घेऊन `download(permit)` वापरल्यावर स्वतंत्र फाइल जतन करता येते.
 
-हा timer चालू, अधिकृत session साठी आहे. `vault.stop()` किंवा handle बंद केल्यावर तो थांबतो. ॲप पुन्हा उघडून schedule अधिकृत केल्यावर मुदत उलटली असेल तर सध्याच्या हिशोबाची एकदा तपासणी होते. Recovery key कायमची browser मध्ये साठवली जात नाही. Browser चा site data पुसल्यास स्थानिक सूची आणि त्यातील प्रतीही पुसल्या जातात. या टप्प्यात जुन्या प्रतींची आपोआप साफसफाई होत नाही.
+हा timer चालू, अधिकृत session साठी आहे. `vault.stop()` किंवा handle बंद केल्यावर तो थांबतो. ॲप पुन्हा उघडून schedule अधिकृत केल्यावर मुदत उलटली असेल तर सध्याच्या हिशोबाची एकदा तपासणी होते. Recovery key कायमची browser मध्ये साठवली जात नाही. Browser चा site data पुसल्यास स्थानिक सूची आणि त्यातील प्रतीही पुसल्या जातात.
 
-Phase 05M मध्ये Chromium चे चाचणी घड्याळ पुढे नेऊन पाच तासांची सीमा, दोन tabs, प्रलंबित व्यवहार, रद्द केलेले लेखन, बंद session आणि पुन्हा उघडल्यावर तपासणी पडताळली. Chromium **42/42 PASS**, Node.js 22 व 24 **प्रत्येकी 268/268 PASS**, स्थानिक Firestore Emulator **1/1 PASS**. TypeScript, financial core build, ESLint व syntax checks **PASS**. प्रत्यक्ष Android/Samsung Internet, पाच तासांची वास्तविक device प्रतीक्षा आणि पूर्ण ॲपचा production build **NOT TESTED**.
+## १५-दिवस, मासिक कायमस्वरूपी आणि सुरक्षित साफसफाई (Phase 05N)
+
+* **Half-monthly (`half-monthly`):** `halfMonthlyEnabled` चालू असताना प्रत्येक महिन्याच्या १५ तारखेला किंवा त्यानंतर (`Asia/Kolkata`) त्या महिन्याची checkpoint प्रत नोंदवली जाते (`prepareConfigureRetention` द्वारे ON/OFF करता येते).
+* **Monthly permanent (`monthly-permanent`):** नवीन महिना सुरू झाल्यावर मागील महिन्याची शेवटची प्रत `VYAJBKP1` व `UnifiedLedger` ने तपासून आणि `pendingEvents === 0` असल्यासच कायमस्वरूपी म्हणून नोंदवली जाते; किंवा `prepareMonthlyFinal(secret, month, { pruneRedundant })` ने मालकाच्या `month-close` PIN परवानगीने थेट करता येते.
+* **Emergency व Manual (`emergency` / `manual`):** `prepareSaveCopy(secret, tier)` द्वारे स्वतंत्र संरक्षित प्रती तयार होतात.
+* **सुरक्षित साफसफाई (`preparePruneMonth`):** संबंधित महिन्याची कायमस्वरूपी प्रत (`SHA-256` + AEAD decrypt + `UnifiedLedger` पडताळणी + `pendingEvents === 0`) पुन्हा तपासल्याशिवाय कोणतीही जुनी तात्पुरती प्रत हटवली जात नाही. `monthly-permanent`, `emergency`, `manual`, सध्याची शेवटची working प्रत (`clock.saved`) आणि इतर महिन्यांच्या प्रती कधीही हटवल्या जात नाहीत.

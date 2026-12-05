@@ -64,6 +64,10 @@ export function createBrowserLedgerBackup({name,port,owner,stream,key,gate,sessi
   const vault=createLocalBackupVault({name,owner,stream,gate,session,snapshot,seal:async(payload,secret)=>{
     validate(payload,owner,stream);
     return sealArchive(payload,secret);
+  },verify:async(file,secret)=>{
+    const {payload,fingerprint}=await openArchive(file,secret,owner,stream);
+    const {summary}=validate(payload,owner,stream);
+    return {summary,fingerprint};
   }});
   return Object.freeze({
     vault,
