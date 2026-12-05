@@ -215,3 +215,17 @@ test('master A4 print layout produces a single portrait and landscape synthetic 
   assert.equal(boxes.length,1);const w=Number(boxes[0][1]),h=Number(boxes[0][2]);assert(Math.abs(w-(landscape?842:595))<3);assert(Math.abs(h-(landscape?595:842))<3);
  }
 });
+test('06L presentation persists, Guardian compares redacted history and privacy clears diagnostics',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(url);
+ await page.locator('#summary .metric').first().waitFor();
+ await page.locator('#settings-toggle').click();await page.locator('#settings select').first().selectOption('light');await page.locator('#settings select').nth(1).selectOption('compact');
+ await page.getByRole('button',{name:'Save presentation'}).click();assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+ await page.reload();await page.locator('#summary .metric').first().waitFor();assert.equal(await page.locator('html').getAttribute('data-density'),'compact');
+ await page.locator('#guardian-toggle').click();assert.match(await page.locator('#guardian').textContent(),/PASS: current reconciliation/);
+ await page.getByRole('button',{name:'Comparison',exact:true}).click();await page.getByRole('button',{name:'Review snapshot'}).click();
+ assert.match(await page.locator('#guardian').textContent(),/65000\.00/);assert.match(await page.locator('#guardian').textContent(),/Historical snapshot/);
+ await page.getByRole('button',{name:'Crash monitor',exact:true}).click();await page.evaluate(()=>window.dispatchEvent(new ErrorEvent('error',{message:'private synthetic error'})));
+ await page.getByRole('button',{name:'Refresh crash counts'}).click();assert.match(await page.locator('#guardian').textContent(),/uncaught errors: 1/);assert(! (await page.locator('#guardian').textContent()).includes('private synthetic error'));
+ await page.locator('#privacy').click();assert.equal(await page.locator('#guardian').textContent(),'');assert.equal(await page.locator('#settings').textContent(),'');
+ assert(!await page.locator('#guardian-toggle').isVisible());assert.deepEqual(errors,[]);
+});

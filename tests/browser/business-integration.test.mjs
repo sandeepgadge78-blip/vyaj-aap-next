@@ -29,6 +29,7 @@ async function open(f,suffix='a',bytes=f.data.bytes){
    customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
    correction:(anchor,id)=>service.correctionPreview(anchor,id),
    settlement:(anchor,id)=>service.settlement(anchor,id,"2026-12-05"),receipt:(anchor,id)=>service.receipt(anchor,id),
+   guardianAudit:anchor=>service.guardianAudit(anchor),guardianCompare:(anchor,from,to)=>service.guardianCompare(anchor,from,to),
    dashboard:(anchor,filters)=>service.dashboard(anchor,filters),
    notices:(anchor,filters)=>service.notificationCentre(anchor,filters),messages:(anchor,filters)=>service.messageQueue(anchor,filters),dailyClosing:(anchor,date)=>service.dailyClosing(anchor,date),
    recover:async (anchor,approved)=>service.resumeRecovery(anchor,approved?await permit('restore',anchor):{}),
@@ -191,4 +192,12 @@ test('master report encrypted anchor and PIN CSV export',async t=>{
  assert.match(await f.call(p,'masterCsv',r.anchor,'2026-12',date),/65000\.00/);
  await assert.rejects(f.call(p,'master',i.anchor,'2026-12',date),/ANCHOR_CONFLICT/);
  await f.call(p,'lock');await assert.rejects(f.call(p,'master',r.anchor,'2026-12',date),/SESSION_DENIED/);
+});
+
+test('06L Guardian reads encrypted anchored ledger and rejects stale anchor or lock',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor);
+ const a=await f.call(p,'guardianAudit',r.anchor);assert(a.data.ok);assert.equal(a.data.journal.cashNet,-6500000n);
+ const v=await f.call(p,'guardianCompare',r.anchor,'2026-12-04',date);assert.equal(v.data.delta.principal,6500000n);
+ await assert.rejects(f.call(p,'guardianAudit',i.anchor));
+ await f.call(p,'lock');await assert.rejects(f.call(p,'guardianCompare',r.anchor,'2026-12-04',date),/SESSION_DENIED|APP_LOCKED/);
 });

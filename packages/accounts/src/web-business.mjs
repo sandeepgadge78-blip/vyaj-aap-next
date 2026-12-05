@@ -1,3 +1,4 @@
+import {guardianAudit,guardianCompare} from '../../guardian/src/diagnostics.mjs';
 import {masterMonthlyReport,masterMonthlyCsv} from './master-report.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft} from './document-workflows.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary} from './notifications.mjs';
@@ -67,6 +68,8 @@ export async function openWebBusiness({name,owner,key,gate,session}){
       notificationCentre:(a,filters)=>read(a,b=>notificationCentre(b,filters)),
       messageQueue:(a,filters)=>read(a,b=>messageQueue(b,filters)),
       dailyClosing:(a,date)=>read(a,b=>dailyClosingSummary(b,date)),
+      guardianAudit:a=>read(a,b=>guardianAudit(b,owner)),
+      guardianCompare:(a,baseline,asOf)=>read(a,b=>guardianCompare(b,baseline,asOf)),
       dashboard:(a,filters)=>read(a,b=>dashboardView(b,filters)),
       accounts:(a,ym,f)=>read(a,b=>b.accounts(ym,f)),profiles:(a,f)=>read(a,b=>b.profiles(f)),customer360:(a,id,ym)=>read(a,b=>b.customer360(id,ym)),
       promises:(a,f)=>read(a,b=>b.promises(f)),day:(a,d,f)=>read(a,b=>dayView(b,d,f)),month:(a,ym)=>read(a,b=>monthNotes(b,ym)),

@@ -1,3 +1,5 @@
+import {loadDemoPreferences,saveDemoPreferences,presentationPreferences} from './packages/accounts/src/preferences.mjs';
+import {guardianAudit,guardianCompare} from './packages/guardian/src/diagnostics.mjs';
 import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells} from './packages/accounts/src/master-report.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} from './packages/accounts/src/notifications.mjs';
 import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
@@ -20,6 +22,22 @@ const el=(tag,value,cls)=>{const n=document.createElement(tag);if(cls)n.classNam
 const rupees=v=>v===null?'—':'₹'+formatPaise(v);
 const tabs=[['ledger','हिशोब'],['terms','मुद्दल / दर'],['promises','वायदे / संपर्क'],['tools','साधने']];
 let tab='ledger',selected='C1',sequence=0,privateMode=false,dashboardOpen=true,noticeOpen=false,widgets=widgetLayout();
+const demoStorage={getItem:key=>window.localStorage.getItem(key),setItem:(key,value)=>window.localStorage.setItem(key,value)};
+const faults={script:0,promise:0};
+window.addEventListener('error',()=>{faults.script=Math.min(9999,faults.script+1);});
+window.addEventListener('unhandledrejection',()=>{faults.promise=Math.min(9999,faults.promise+1);});
+let prefs=loadDemoPreferences(demoStorage),settingsOpen=false,guardianOpen=false,guardianTab='Audit',baseline='2026-12-04',cutoff=date;
+widgets=prefs.widgets;
+function applyPrefs(){
+ document.documentElement.dataset.theme=prefs.theme==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):prefs.theme;
+ document.documentElement.dataset.density=prefs.density;
+}
+function storePrefs(next){
+ prefs=presentationPreferences(next);widgets=prefs.widgets;applyPrefs();
+ return saveDemoPreferences(demoStorage,prefs);
+}
+applyPrefs();
+matchMedia('(prefers-color-scheme: light)').addEventListener('change',applyPrefs);
 const filterIds=['query','job','status','type','payment','alert','sort'];
 const labels={balances:'व्यवसाय शिल्लक',progress:'व्याज वसुली',alerts:'सूचना',customers:'ग्राहक सूची',cash:'Cash / Bank'};
 const signalLabels={'overdue':'वायदा मुदत उलटली','today':'आज वायदा','tomorrow':'उद्या वायदा','past-dues':'मागील व्याज बाकी','unassessed':'व्याज नोंद नाही'};
@@ -46,9 +64,9 @@ function renderDashboard(){
  $('dashboard-date').textContent='नोंदी '+d.asOf+' पर्यंत · वायदा सूचना याच तारखेसाठी · Filters फक्त ग्राहक सूचीवर';
  for(let i=0;i<widgets.length;i++){
   const w=widgets[i],row=el('div',undefined,'row widget-option'),label=el('label'),check=el('input');check.type='checkbox';check.checked=w.visible;
-  check.addEventListener('change',()=>{widgets=widgetLayout(widgets.map(x=>({id:x.id,visible:x.id===w.id?check.checked:x.visible})));renderDashboard();});
+  check.addEventListener('change',()=>{storePrefs({...prefs,widgets:widgets.map(x=>({id:x.id,visible:x.id===w.id?check.checked:x.visible}))});renderDashboard();});
   label.append(check,document.createTextNode(' '+labels[w.id]));
-  const move=delta=>{const copy=[...widgets],j=i+delta;if(j<0||j>=copy.length)return;[copy[i],copy[j]]=[copy[j],copy[i]];widgets=widgetLayout(copy);renderDashboard();};
+  const move=delta=>{const copy=[...widgets],j=i+delta;if(j<0||j>=copy.length)return;[copy[i],copy[j]]=[copy[j],copy[i]];storePrefs({...prefs,widgets:copy});renderDashboard();};
   const up=button(labels[w.id]+' वर',()=>move(-1)),down=button(labels[w.id]+' खाली',()=>move(1));up.disabled=i===0;down.disabled=i===widgets.length-1;
   row.append(label,up,down);$('widget-options').append(row);
  }
@@ -363,9 +381,44 @@ function cashbookPreview(){
  }
  n.append(button('Refresh cashbook',refresh),out,button('Close cashbook',()=>n.remove()));$('panel').append(n);refresh();
 }
+function renderSettings(){
+ const n=$('settings');n.replaceChildren();n.hidden=privateMode||!settingsOpen;if(n.hidden)return;
+ const box=card('Presentation settings',['Only synthetic demo layout is saved on this device. Financial and security policy is unchanged.']);
+ const theme=field(box,'Theme','',prefs.theme,[['dark','Dark'],['light','Light'],['system','System']]);
+ const density=field(box,'Density','',prefs.density,[['compact','Compact'],['standard','Standard'],['ultra','Ultra']]);
+ const status=el('p','');box.append(button('Save presentation',()=>{status.textContent=storePrefs({...prefs,theme:theme.value,density:density.value})?'Saved on this device.':'Applied for this session; storage unavailable.';}),button('Reset presentation',()=>{storePrefs(presentationPreferences());renderSettings();renderDashboard();}),status);
+ box.append(card('Approved security policy',['6-digit PIN · 60-second inactivity · background / screen-off lock · critical action verification · offline unlock','Fingerprint / face, recents privacy, screenshot protection: platform support required.','This memory demo is not authenticated. Privacy is concealment, not an actual app lock. PIN setup, logout and native controls require the signed-in shell.']));
+ box.append(card('Pending configuration',['Default navigation, business rate, automatic cashbook, business profile/logo, own WhatsApp/UPI and feature manager are not configured here. Existing money rules remain unchanged.']));
+ n.append(box);
+}
+function renderGuardian(){
+ const n=$('guardian');n.replaceChildren();n.hidden=privateMode||!guardianOpen;if(n.hidden)return;
+ const box=card('Guardian — read-only demo',['No repair, rollback, retry or external actions.']);const nav=el('nav');
+ for(const label of ['Audit','Time machine','Comparison','Tests & queue','Crash monitor','System info']){const btn=button(label,()=>{guardianTab=label;renderGuardian();});btn.setAttribute('aria-pressed',String(label===guardianTab));nav.append(btn);}
+ box.append(nav);n.append(box);
+ if(guardianTab==='Audit'){
+  let a;try{a=guardianAudit(b,owner);}catch{box.append(card('Ledger integrity',['FAIL: reconciliation or replay rejected. No repair was attempted.']));return;}
+  box.append(card('Ledger integrity',[a.ok?'PASS: current reconciliation, balanced journal and replay':'FAIL: integrity checks', 'Revision '+a.revision+' · accounts '+a.accounts+' · journal entries '+a.journal.entries,'Debit '+rupees(a.journal.debit)+' / Credit '+rupees(a.journal.credit),...a.eventCounts.map(x=>x.kind+': '+x.count)]));
+ }else if(guardianTab==='Time machine'||guardianTab==='Comparison'){
+  const compare=guardianTab==='Comparison';
+  const from=field(box,'Baseline','date',baseline),to=field(box,'As of','date',cutoff);
+  if(!compare)from.parentElement.hidden=true;
+  const result=el('div');box.append(button('Review snapshot',()=>{
+   if(to.value>date)throw new Error('GUARDIAN_FUTURE');
+   baseline=from.value;cutoff=to.value;const v=guardianCompare(b,compare?baseline:cutoff,cutoff);
+   result.replaceChildren(card('Historical snapshot '+v.after.date,['Revision '+v.after.revision,'Principal '+rupees(v.after.principal),'Due '+rupees(v.after.due),'Wallet '+rupees(v.after.wallet),'Udhaari '+rupees(v.after.udhaari),'Cash net '+rupees(v.after.cashNet)]));
+   if(compare)result.append(card('Change from '+v.before.date,['Events '+v.delta.revision,...['principal','due','wallet','udhaari','cashNet'].map(k=>k+' '+rupees(v.delta[k]))]));
+  }),result);
+ }else if(guardianTab==='Tests & queue'){
+  let a;try{a=guardianAudit(b,owner);}catch{box.append(card('Ledger integrity',['FAIL: reconciliation or replay rejected. No repair was attempted.']));return;}
+  box.append(card('Live integrity checks',[a.ok?'PASS: actual local ledger checks':'FAIL: actual local ledger checks','Pending promises: '+b.promises({status:'pending'}).length,'Message drafts: '+b.messageDrafts().length,'External delivery and sync queue not connected. Build/CI tests are not run by this screen.']));
+ }else if(guardianTab==='Crash monitor'){
+  box.append(card('Crash monitoring',['Current page uncaught errors: '+faults.script,'Unhandled promises: '+faults.promise,'Counts only; no error text, customer details, stack or persistent collector. Native crashes are not monitored.']),button('Refresh crash counts',renderGuardian));
+ }else box.append(card('System information',['Synthetic in-memory ledger · revision '+b.revision,'Storage: presentation only; encrypted business service separate.','Network: no external connections from this demo. Native security, quota and sync diagnostics not connected.']));
+}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
- renderDashboard();renderNotice();$('customer-toolbar').hidden=privateMode;$('activity-shortcuts').hidden=privateMode;
+ renderDashboard();renderNotice();renderSettings();renderGuardian();$('settings-toggle').hidden=privateMode;$('guardian-toggle').hidden=privateMode;$('customer-toolbar').hidden=privateMode;$('activity-shortcuts').hidden=privateMode;
  if(privateMode){$('panel').append(el('p','गोपनीयता मोड सुरू — स्क्रीनवरील ग्राहक व आर्थिक तपशील लपवले आहेत.'));return;}
  for(const [key,label] of tabs){const n=button(label,()=>{tab=key;render();});n.setAttribute('aria-pressed',String(tab===key));$('tabs').append(n);}
  if(!selected||!ym){$('panel').append(el('p','ग्राहक किंवा महिना निवडा.'));return;}
@@ -440,6 +493,8 @@ function render(){
   $('panel').append(n,g,documentTools(v),calculatorTools());
  }
 }
+$('settings-toggle').addEventListener('click',()=>{settingsOpen=!settingsOpen;$('settings-toggle').setAttribute('aria-expanded',String(settingsOpen));renderSettings();});
+$('guardian-toggle').addEventListener('click',()=>{guardianOpen=!guardianOpen;$('guardian-toggle').setAttribute('aria-expanded',String(guardianOpen));renderGuardian();});
 $('master-shortcut').addEventListener('click',()=>{if(!privateMode){try{reportPreview();}catch(e){$('message').textContent=e.message;}}});
 $('cashbook-shortcut').addEventListener('click',()=>{if(!privateMode){try{cashbookPreview();}catch(e){$('message').textContent=e.message;}}});
 $('new-profile-shortcut').addEventListener('click',()=>{if(!privateMode)profileEditor();});
@@ -450,7 +505,7 @@ $('customer').addEventListener('change',()=>{selected=$('customer').value;render
 $('month').addEventListener('change',()=>{try{render();}catch(e){$('message').textContent=e.message;}});
 for(const k of filterIds)$('dash-'+k).addEventListener(k==='query'?'input':'change',()=>{try{renderDashboard();}catch(e){$('message').textContent=e.message;}});
 $('dash-reset-filter').addEventListener('click',()=>{for(const k of filterIds)$('dash-'+k).value=k==='query'?'':k==='sort'?'name':'all';renderDashboard();});
-$('widget-reset').addEventListener('click',()=>{widgets=widgetLayout();renderDashboard();});
+$('widget-reset').addEventListener('click',()=>{storePrefs({...prefs,widgets:widgetLayout()});renderDashboard();});
 $('dashboard-toggle').addEventListener('click',()=>{dashboardOpen=!dashboardOpen;$('dashboard-toggle').setAttribute('aria-expanded',String(dashboardOpen));$('dashboard-toggle').textContent=dashboardOpen?'Dashboard लपवा':'Dashboard दाखवा';renderDashboard();});
 for(const id of ['notice-time','notice-filter','message-type','message-filter'])$(id).addEventListener('change',()=>{try{renderNotice();}catch(e){$('message').textContent=e.message;}});
 $('notice-toggle').addEventListener('click',()=>{noticeOpen=!noticeOpen;$('notice-toggle').setAttribute('aria-expanded',String(noticeOpen));$('notice-toggle').textContent=noticeOpen?'Reminder Centre लपवा':'Reminder Centre दाखवा';renderNotice();});

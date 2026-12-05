@@ -7,3 +7,12 @@
 @page masterPortrait{size:A4 portrait;margin:8mm}@page masterLandscape{size:A4 landscape;margin:8mm}
 @media print{body.master-portrait .master-paper{page:masterPortrait}body.master-landscape .master-paper{page:masterLandscape}body.print-draft .master-paper{position:absolute;padding:0;margin:0;width:100%;font-size:7pt}.master-paper .report-scroll{overflow:visible}.master-paper .master-table{min-width:0;table-layout:fixed;font-size:6.5pt}.master-paper .master-table td,.master-paper .master-table th{padding:2px;border-color:#444}.master-paper tr{break-inside:avoid}.master-paper thead{display:table-header-group}.master-paper tfoot{display:table-row-group}}
 @media print{body.print-draft:has(.master-paper) :not(.print-target):not(.print-target *):not(:has(.print-target)){display:none!important}body.print-draft:has(.master-paper) main,body.print-draft:has(.master-paper) .card:has(.master-paper){max-width:none;margin:0;padding:0;border:0;background:white}body.print-draft .master-paper{position:static;break-inside:auto}}
+:root[data-theme=light]{color-scheme:light;background:#f5f7fa;color:#172439}
+:root[data-theme=light] :is(.card,.metric,#dashboard,#notice-centre,button,input,select,textarea){background:#fff;color:#172439;border-color:#a5b3c5}
+:root[data-theme=light] :is(.muted,header p,.metric strong){color:#385575}
+:root[data-theme=light] button[aria-pressed=true]{background:#d7ebff;color:#163e60}
+:root[data-theme=light] #message{color:#874700}
+:root[data-theme=light] .badge{color:#195b42}
+:root[data-density=compact] :is(.card,.metric){padding:8px}
+:root[data-density=ultra] main{max-width:1380px}
+#settings label,#guardian label{display:grid;gap:4px;margin:8px 0}
