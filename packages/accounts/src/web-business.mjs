@@ -1,0 +1,91 @@
+import {BusinessLedger} from './business-ledger.mjs';
+import {dayView,monthNotes,passbook,receiptPreview,reminderPreview,activityView,activityCsv} from './business-views.mjs';
+import {FinancialCheckpointService} from '../../data/src/financial-checkpoint-service.mjs';
+import {IndexedDbCheckpointPort} from '../../data/src/indexeddb-checkpoint.mjs';
+import {IndexedDbRecoveryJournal} from '../../data/src/indexeddb-recovery-journal.mjs';
+import {copyFinancialCommands} from '../../data/src/command-copy.mjs';
+import {archiveApproval,sealArchive,openArchive} from '../../backup/src/browser-archive.mjs';
+import {checkpointAnchor,sealCheckpoint} from '../../data/src/browser-checkpoint.mjs';
+import {recoveryRecord} from '../../data/src/indexeddb-recovery-journal.mjs';
+import {inspectRecoveryCheckpoint} from '../../data/src/recovery-validation.mjs';
+
+const stream='business-integrated-v1';
+function action(c){
+  if(c.kind==='recycle-account')return 'delete';
+  if(c.kind==='restore-account'||c.kind==='reopen-account')return 'restore';
+  if(c.kind==='close-account'||c.kind==='finance'&&c.event?.kind==='lock')return 'month-close';
+  if(c.kind==='finance'&&c.event?.kind==='reverse-manual')return 'reversal';
+  return null;
+}
+function critical(commands){
+  const actions=new Set(commands.map(action).filter(Boolean));
+  if(actions.size>1)throw new Error('BUSINESS_CRITICAL_MIXED');
+  return [...actions][0]??null;
+}
+const sha=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v,(_k,x)=>typeof x==='bigint'?{$bigint:x.toString()}:x)))),b=>b.toString(16).padStart(2,'0')).join('');
+export async function openWebBusiness({name,owner,key,gate,session}){
+  if(typeof name!=='string'||!/^vyaj-demo-business-[A-Za-z0-9_-]{1,60}$/.test(name)||typeof gate?.consumeCritical!=='function')throw new Error('BUSINESS_CONFIG');
+  let closed=false;
+  const guard=()=>{if(closed)throw new Error('BUSINESS_CLOSED');return gate.assert(session,owner);};guard();
+  const port=await IndexedDbCheckpointPort.open(name);
+  try{
+    guard();const restore=log=>BusinessLedger.restore(owner,log);
+    const journal=new IndexedDbRecoveryJournal(port,owner,stream,restore);
+    const scopedGate={assert:(s,o)=>{guard();return gate.assert(s,o);},consumeCritical:(...args)=>{guard();return gate.consumeCritical(...args);}};
+    const service=new FinancialCheckpointService({port,journal,restore,gate:scopedGate,owner,stream,key,session});
+    async function read(anchor,select){guard();const state=await service.read(anchor);const b=restore(state.log);const data=select(b);guard();return Object.freeze({revision:state.revision,anchor:state.anchor,data});}
+    return Object.freeze({
+      initialize(){guard();return service.initialize();},enrollExistingEmpty(){guard();return service.enrollExistingEmpty();},
+      inspectRecovery(){guard();return service.inspectRecovery();},resumeRecovery(anchor,permit){guard();return service.resumeRecovery(anchor,permit);},
+      async prepareCommit(events,revision,anchor){
+        guard();const commands=copyFinancialCommands(events),required=critical(commands);
+        const state=await service.read(anchor);const b=restore(state.log);b.commit(commands,revision);
+        const digest=await sha(['business-command-v1',name,owner,anchor,revision,commands]);guard();
+        return Object.freeze({digest,action:required,async commit(permit){
+          guard();if(required)gate.consumeCritical(session,permit,required,digest);
+          return service.commit(commands,revision,anchor);
+        }});
+      },
+      accounts:(a,ym,f)=>read(a,b=>b.accounts(ym,f)),profiles:(a,f)=>read(a,b=>b.profiles(f)),customer360:(a,id,ym)=>read(a,b=>b.customer360(id,ym)),
+      promises:(a,f)=>read(a,b=>b.promises(f)),day:(a,d,f)=>read(a,b=>dayView(b,d,f)),month:(a,ym)=>read(a,b=>monthNotes(b,ym)),
+      passbook:(a,id,from,to,f)=>read(a,b=>passbook(b,id,from,to,f)),receipt:(a,id)=>read(a,b=>receiptPreview(b,id)),
+      reminders:(a,d)=>read(a,b=>reminderPreview(b,d)),report:(a,from,to)=>read(a,b=>b.report(from,to)),
+      async prepareCsv(anchor,from,to,filters){
+        const state=await read(anchor,b=>activityCsv(activityView(b,from,to,filters)));
+        const digest=await sha(['business-csv-v1',name,owner,anchor,state.data]);guard();
+        return Object.freeze({digest,download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return new Blob([state.data],{type:'text/csv;charset=utf-8'});}});
+      },
+      async prepareBackup(secret,expectedHeadAnchor){
+        guard();const {row,entry}=await port.snapshot(owner,stream);
+        const record=recoveryRecord(entry);if(record.head.anchor!==expectedHeadAnchor)throw new Error('ANCHOR_CONFLICT');
+        const state=await inspectRecoveryCheckpoint(record,row,owner,stream,key,restore);guard();
+        const payload={version:1,owner,stream,status:state.status,headRevision:record.head.revision,log:state.log};
+        const {file,fingerprint}=await sealArchive(payload,secret);
+        const digest=await archiveApproval('export',name,owner,stream,fingerprint);guard();
+        return Object.freeze({digest,fingerprint,revision:state.log.length,pending:state.log.length-record.head.revision,
+          download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return file;}});
+      },
+      async previewRestore(file,secret){
+        guard();const {payload,fingerprint}=await openArchive(file,secret,owner,stream);guard();
+        if(!payload||Object.keys(payload).length!==6||payload.version!==1||payload.owner!==owner||payload.stream!==stream||
+          !['confirmed','awaiting-write','candidate-observed'].includes(payload.status)||!Number.isSafeInteger(payload.headRevision)||
+          payload.headRevision<0||!Array.isArray(payload.log)||payload.headRevision>payload.log.length)throw new Error('BUSINESS_BACKUP');
+        const all=restore(payload.log),pendingCount=payload.log.length-payload.headRevision;
+        if(pendingCount>64||(payload.status==='confirmed')!==(pendingCount===0))throw new Error('BUSINESS_BACKUP');
+        const headLog=payload.log.slice(0,payload.headRevision);restore(headLog);
+        const base=await sealCheckpoint(owner,stream,headLog,key),head={revision:base.revision,anchor:await checkpointAnchor(base)};
+        let pending=null;
+        if(pendingCount){const row=await sealCheckpoint(owner,stream,payload.log,key);pending={row,anchor:await checkpointAnchor(row)};}
+        const target=payload.status==='candidate-observed'?pending.row:base;
+        const digest=await archiveApproval('restore',name,owner,stream,fingerprint,[head.anchor,pending?.anchor??null]);guard();
+        return Object.freeze({digest,revision:all.revision,pending:pendingCount,summary:all.reconcile(),async apply(permit){
+          guard();await port.installSnapshot(target,{version:1,head,pending},()=>{guard();gate.consumeCritical(session,permit,'restore',digest);});
+          guard();const check=await port.snapshot(owner,stream),result=await inspectRecoveryCheckpoint(recoveryRecord(check.entry),check.row,owner,stream,key,restore);
+          if(result.status!==payload.status||result.log.length!==payload.log.length||!result.log.every((w,i)=>w===payload.log[i]))throw new Error('BUSINESS_RESTORE_READBACK');
+          guard();return Object.freeze({anchor:head.anchor,pendingAnchor:pending?.anchor??null,status:result.status});
+        }});
+      },
+      close(){if(!closed){closed=true;port.close();}}
+    });
+  }catch(e){port.close();throw e;}
+}

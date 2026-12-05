@@ -6,6 +6,8 @@
     "lint": "eslint packages tests",
     "test:finance": "node --test tests/finance/*.test.mjs",
     "test:data": "node --test tests/data/*.test.mjs",
-    "test:customers": "tsc -p tsconfig.finance.json && tsc -p tsconfig.customers.json && node --test tests/customers/*.test.mjs"
+    "test:customers": "tsc -p tsconfig.finance.json && tsc -p tsconfig.customers.json && node --test tests/customers/*.test.mjs",
+    "test:business": "tsc -p tsconfig.finance.json && tsc -p tsconfig.customers.json && node --test tests/business/*.test.mjs",
+    "build:business-demo": "sh scripts/build-business-demo.sh"
   }
 }

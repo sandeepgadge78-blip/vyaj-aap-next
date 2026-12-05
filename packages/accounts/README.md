@@ -1,4 +1,9 @@
-# Module boundary
-Accounting, cashbook, closing and reconciliation.
-
-Implementation not started. See docs/ARCHITECTURE.md and AGENTS.md. This directory establishes ownership only; it is not a working feature.
+# Integrated demo business ledger — Phase 06 two-batch candidate
+`BusinessLedger(owner)` combines CustomerDirectory and UnifiedLedger with an append-only canonical owner-scoped event stream. A profile and its new account can be created atomically. Stable IDs are never inferred from phones. No changes to legacy/Phase05/06A databases. BigInt paise only, historical terms remain owned by UnifiedLedger.
+- `open-account` requires an existing customer and a bound open-loan or udhaari-open command.
+- `finance` passes already supported financial commands to UnifiedLedger; unlinked openings and writes on closed/recycled accounts fail. The prior conversion restriction and other unresolved financial policies remain in place.
+- Account label, account-level guarantor links, lifecycle and promise records are appended metadata. Close requires zero actual principal/dues/wallet and no pending promise. Recycle is reversible, never physical deletion.
+- Business views: Customer 360, accounts/filters, day/month, passbook, receipt preview, reminders and CSV. Current balances are not historical month-end totals. Passbook subfilters select whole transactions, not split-piece cash totals. Month notes categorize a mixed transaction once and do not double count it.
+- `openWebBusiness`: isolated demo DB, encrypted checkpoint/recovery, current trusted anchor, exact critical permit per prepared command; backup/restore includes profiles, accounts, financial entries, promises and pending append. No plaintext persistence. Independent recovery key and currently authorized owner required; not native/live cloud or old-data migration.
+- Build synthetic memory-only four-tab UI: `sh scripts/build-business-demo.sh`; serve dist/business-demo on localhost. The UI fixture is not the production shell or integrated encrypted-storage UI.
+- Run `npm run test:business`. See docs/PHASE06_TWO_BATCH_READINESS.md for actual verification and all incomplete parity.

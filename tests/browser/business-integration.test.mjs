@@ -1,0 +1,88 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture} from './ledger-harness.mjs';
+const owner='demo',date='2026-12-05';
+const profile={owner,id:'p',date,kind:'profile',event:{owner,id:'p',date,kind:'create',profile:{id:'c',role:'customer',name:'synthetic business',mobile:'',jobType:'',companyDept:'',retirementDate:'',note:'synthetic secret',guarantorText:'',extraGuarantorsText:''}}};
+const loan={owner,id:'o',date,kind:'open-account',customer:'c',label:'demo loan',event:{id:'o',date,kind:'open-loan',loan:'l',principal:6500000n,terms:{rate:{num:10n,den:100n},period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null},medium:'cash',compoundEnabled:false}};
+// Rate shape comes from the authoritative parser in browser, not a duplicated formula.
+async function open(f,suffix='a',bytes=f.data.bytes){
+ const p=await f.page();
+ await p.evaluate(async ({name,bytes})=>{
+  const {AppLockController}=await import('/packages/security/src/app-lock.mjs');
+  const {openWebBusiness}=await import('/packages/accounts/src/web-business.mjs');
+  const {parseRate}=await import('/dist/finance/core.js');
+  const gate=new AppLockController({owner:'demo',verifyOwner:async()=> 'demo',verifyPin:async p=>p==='123456'});
+  await gate.authenticate();const session=await gate.unlock('123456');
+  const key=await crypto.subtle.importKey('raw',Uint8Array.from(bytes),'AES-GCM',false,['encrypt','decrypt']);
+  const service=await openWebBusiness({name,owner:'demo',key,gate,session});
+  let plan,backup,restore;
+  const permit=(action,digest)=>gate.authorizeCritical(session,action,digest,'123456');
+  globalThis.app={
+   initialize:()=>service.initialize(),inspect:()=>service.inspectRecovery(),lock:()=>gate.lock(),close:()=>service.close(),
+   async commit(events,rev,anchor,approved=true){const copy=events.map(e=>e.kind==='open-account'&&e.event.kind==='open-loan'?{...e,event:{...e.event,terms:{...e.event.terms,rate:parseRate('10')}}}:e);
+    plan=await service.prepareCommit(copy,rev,anchor);return plan.commit(plan.action&&approved?await permit(plan.action,plan.digest):{});},
+   customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
+   recover:async (anchor,approved)=>service.resumeRecovery(anchor,approved?await permit('restore',anchor):{}),
+   async export(secret,anchor,approved=true){backup=await service.prepareBackup(secret,anchor);const blob=backup.download(approved?await permit('export',backup.digest):{});return [...new Uint8Array(await blob.arrayBuffer())];},
+   async restore(bytes,secret,approved=true){restore=await service.previewRestore(new Blob([Uint8Array.from(bytes)]),secret);return restore.apply(approved?await permit('restore',restore.digest):{});},
+   async csv(anchor,approved=true){const csv=await service.prepareCsv(anchor,'2026-12-05','2026-12-05');return csv.download(approved?await permit('export',csv.digest):{}).text();}
+  };
+ },{name:'vyaj-demo-business-'+f.data.name.slice(10)+'-'+suffix,bytes});
+ return p;
+}
+test('one encrypted commit combines profile and financial account, persists on reload',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor);
+ assert.equal(r.revision,2n);await p.close();
+ const q=await open(f),v=await f.call(q,'customer',r.anchor);
+ assert.equal(v.data.accounts[0].original,6500000n);assert.equal(v.data.profile.name,'synthetic business');
+ assert.equal((await f.call(q,'day',r.anchor)).data.outgoing,6500000n);
+ const raw=await q.evaluate(name=>new Promise((resolve,reject)=>{const req=indexedDB.open(name,2);req.onerror=()=>reject(req.error);req.onsuccess=()=>{
+  const db=req.result,get=db.transaction('checkpoints').objectStore('checkpoints').getAll();get.onsuccess=()=>{db.close();resolve(new TextDecoder().decode(get.result[0].ciphertext));};};}),'vyaj-demo-business-'+f.data.name.slice(10)+'-a');
+ assert(!raw.includes('synthetic business'));assert(!raw.includes('synthetic secret'));
+});
+test('critical month lock and CSV require PIN, stale anchor and locked session fail',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor);
+ const lock={owner,id:'lock',date:'2027-01-01',kind:'finance',event:{id:'lock',date:'2027-01-01',kind:'lock',through:'2026-12'}};
+ await assert.rejects(f.call(p,'commit',[lock],2n,r.anchor,false),/CRITICAL_DENIED/);
+ await assert.rejects(f.call(p,'csv',r.anchor,false),/CRITICAL_DENIED/);
+ assert.match(await f.call(p,'csv',r.anchor),/65000\.00/);
+ const l=await f.call(p,'commit',[lock],2n,r.anchor);assert.equal(l.revision,3n);
+ await assert.rejects(f.call(p,'customer',r.anchor),/ANCHOR_CONFLICT/);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'customer',l.anchor),/SESSION_DENIED/);
+});
+test('combined independently encrypted backup restores profile and exact financial data to empty DB only',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor),secret='ab'.repeat(32);
+ await assert.rejects(f.call(p,'export',secret,i.anchor),/ANCHOR_CONFLICT/);
+ await assert.rejects(f.call(p,'export',secret,r.anchor,false),/CRITICAL_DENIED/);
+ const file=await f.call(p,'export',secret,r.anchor),q=await open(f,'new',Array(32).fill(4));
+ await assert.rejects(f.call(q,'restore',file,'ff'.repeat(32)),/OperationError|decrypt/i);
+ await assert.rejects(f.call(q,'restore',file,secret,false),/CRITICAL_DENIED/);
+ const restored=await f.call(q,'restore',file,secret);
+ assert.equal(restored.status,'confirmed');assert.deepEqual((await f.call(q,'customer',restored.anchor)).data,(await f.call(p,'customer',r.anchor)).data);
+ await assert.rejects(f.call(q,'restore',file,secret),/RESTORE_TARGET_OCCUPIED/);
+});
+test('interrupted combined commit survives backup and restores pending without partial application',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize');
+ await p.evaluate(()=>{const original=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args){const req=original.apply(this,args);
+  if(this.name==='checkpoints'){IDBObjectStore.prototype.put=original;req.onsuccess=()=>this.transaction.abort();}return req;};});
+ await assert.rejects(f.call(p,'commit',[profile,loan],0n,i.anchor),/DB_ABORT|AbortError/);
+ const state=await f.call(p,'inspect');assert.equal(state.status,'awaiting-write');assert.equal(state.head.revision,0);
+ const secret='12'.repeat(32),file=await f.call(p,'export',secret,i.anchor),q=await open(f,'pending',Array(32).fill(5));
+ const restored=await f.call(q,'restore',file,secret);assert.equal(restored.status,'awaiting-write');
+ await assert.rejects(f.call(q,'customer',restored.anchor),/RECOVERY_PENDING/);
+ await assert.rejects(f.call(q,'recover',restored.pendingAnchor,false),/CRITICAL_DENIED/);
+ const recovered=await f.call(q,'recover',restored.pendingAnchor,true);assert.equal(recovered.revision,2n);
+ assert.equal((await f.call(q,'customer',recovered.anchor)).data.accounts[0].principal,6500000n);
+});
+test('account close, recycle, restore and reopen require separate PIN approvals',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize');
+ const openU={owner,id:'u',date,kind:'open-account',customer:'c',label:'demo udhaari',event:{id:'u',date,kind:'udhaari',command:{id:'u',date,kind:'open',account:'u1',amount:10000n,medium:'cash'}}};
+ const repay={owner,id:'r',date,kind:'finance',event:{id:'r',date,kind:'udhaari',command:{id:'r',date,kind:'repay',account:'u1',amount:10000n,medium:'cash'}}};
+ let a=await f.call(p,'commit',[profile,openU,repay],0n,i.anchor);
+ for(const kind of ['close-account','recycle-account','restore-account','reopen-account']){
+  const c={owner,id:kind,date,kind,account:'u1'};
+  await assert.rejects(f.call(p,'commit',[c],a.revision,a.anchor,false),/CRITICAL_DENIED/);
+  a=await f.call(p,'commit',[c],a.revision,a.anchor,true);
+ }
+ assert.equal((await f.call(p,'customer',a.anchor)).data.accounts[0].status,'active');
+});

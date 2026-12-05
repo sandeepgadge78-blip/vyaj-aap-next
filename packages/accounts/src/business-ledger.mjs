@@ -1,0 +1,186 @@
+// एकच append-only stream: ग्राहक व आर्थिक खाते जोडणे अर्धवट होऊ शकत नाही.
+import {CustomerDirectory} from '../../../dist/customers/directory.js';
+import {UnifiedLedger} from '../../../dist/finance/unified.js';
+import {calendarDay,money} from '../../../dist/finance/core.js';
+import {copyFinancialCommands} from '../../data/src/command-copy.mjs';
+
+const MAX_EVENTS=2000,MAX_WIRE=32768;
+const id=v=>{if(typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v))throw new Error('BUSINESS_ID');return v;};
+const text=(v,max)=>{if(typeof v!=='string'||v.length>max||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(v))throw new Error('BUSINESS_TEXT');return v;};
+const exact=(o,keys)=>{if(!o||typeof o!=='object'||Array.isArray(o)||Object.keys(o).length!==keys.length||!keys.every(k=>Object.hasOwn(o,k)))throw new Error('BUSINESS_FIELDS');};
+const day=v=>{calendarDay(v);return v;};
+const month=v=>{if(typeof v!=='string'||!/^\d{4}-\d{2}$/.test(v))throw new Error('BUSINESS_MONTH');day(v+'-01');return v;};
+function canonical(v){
+  if(typeof v==='bigint')return '{"$bigint":'+JSON.stringify(money(v).toString())+'}';
+  if(v===null||typeof v==='string'||typeof v==='boolean')return JSON.stringify(v);
+  if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
+  if(!v||typeof v!=='object')throw new Error('BUSINESS_WIRE');
+  return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+}
+function encode(c){const w=canonical(c);if(w.length>MAX_WIRE)throw new Error('BUSINESS_WIRE');return w;}
+function decode(w){
+  if(typeof w!=='string'||w.length>MAX_WIRE)throw new Error('BUSINESS_WIRE');
+  const v=JSON.parse(w,(_k,x)=>{
+    if(x&&typeof x==='object'&&Object.hasOwn(x,'$bigint')){
+      if(Object.keys(x).length!==1||typeof x.$bigint!=='string'||! /^(0|-?[1-9]\d{0,23})$/.test(x.$bigint))throw new Error('BUSINESS_BIGINT');
+      return money(BigInt(x.$bigint));
+    }return x;
+  });
+  const [c]=copyFinancialCommands([v]);if(encode(c)!==w)throw new Error('BUSINESS_CANONICAL');return c;
+}
+const common=['owner','id','date','kind'];
+function checked(c,owner){
+  if(c.owner!==owner)throw new Error('BUSINESS_OWNER');id(c.id);day(c.date);
+  switch(c.kind){
+    case 'profile':case 'finance':exact(c,[...common,'event']);break;
+    case 'open-account':exact(c,[...common,'customer','label','event']);id(c.customer);text(c.label,200);break;
+    case 'rename-account':exact(c,[...common,'account','label']);id(c.account);text(c.label,200);break;
+    case 'close-account':case 'reopen-account':case 'recycle-account':case 'restore-account':exact(c,[...common,'account']);id(c.account);break;
+    case 'link-guarantor':case 'unlink-guarantor':exact(c,[...common,'account','guarantor']);id(c.account);id(c.guarantor);break;
+    case 'promise-create':case 'promise-edit':exact(c,[...common,'promise','account','dueDate','note']);id(c.promise);id(c.account);day(c.dueDate);text(c.note,4000);break;
+    case 'promise-complete':case 'promise-reopen':case 'promise-cancel':exact(c,[...common,'promise']);id(c.promise);break;
+    default:throw new Error('BUSINESS_KIND');
+  }
+  if(c.event&&(c.event.id!==c.id||c.event.date!==c.date))throw new Error('BUSINESS_BINDING');
+  return c;
+}
+class Projection{
+  constructor(owner){this.owner=owner;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger();this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.events=new Map();this.last='';this.locked='';}
+  account(key){const a=this.accounts.get(id(key));if(!a)throw new Error('BUSINESS_ACCOUNT_UNKNOWN');return a;}
+  active(key){const a=this.account(key);if(a.status!=='active')throw new Error('BUSINESS_ACCOUNT_INACTIVE');return a;}
+  balance(a,ym){
+    if(a.type==='loan'){const v=this.finance.loan(a.id,ym);return {principal:v.actualPrincipal,due:v.due,wallet:v.wallet,month:v.month};}
+    const v=this.finance.udhaari(a.id);if(!v)throw new Error('BUSINESS_RECONCILIATION');
+    return {principal:v.outstanding,due:0n,wallet:0n,udhaari:v};
+  }
+  apply(c,w){
+    if(this.events.has(c.id))throw new Error('BUSINESS_DUPLICATE_LOG');
+    if(c.date<this.last)throw new Error('BUSINESS_DATE_ORDER');
+    switch(c.kind){
+      case 'profile':
+        if(c.event.owner!==this.owner)throw new Error('BUSINESS_OWNER');
+        this.directory.commit([c.event],this.directory.revision);break;
+      case 'open-account':{
+        if(this.directory.get(c.customer)?.role!=='customer')throw new Error('BUSINESS_CUSTOMER_REQUIRED');
+        const e=c.event;
+        const type=e.kind==='open-loan'?'loan':e.kind==='udhaari'&&e.command?.kind==='open'?'udhaari':null;
+        if(type===null)throw new Error('BUSINESS_OPEN_KIND');
+        const key=id(type==='loan'?e.loan:e.command.account);
+        if(this.accounts.has(key))throw new Error('BUSINESS_ACCOUNT_EXISTS');
+        this.finance.commit([e],this.finance.revision);
+        this.accounts.set(key,Object.freeze({id:key,customer:c.customer,label:c.label,type,status:'active',opened:c.date,original:type==='loan'?e.principal:e.command.amount}));
+        break;
+      }
+      case 'finance':{
+        const e=c.event;
+        if(e.kind==='open-loan'||(e.kind==='udhaari'&&e.command?.kind==='open'))throw new Error('BUSINESS_ACCOUNT_LINK_REQUIRED');
+        if(['terms','assess','collect'].includes(e.kind)){if(this.active(e.loan).type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');}
+        if(e.kind==='udhaari'){if(this.active(e.command.account).type!=='udhaari')throw new Error('BUSINESS_ACCOUNT_TYPE');}
+        this.finance.commit([e],this.finance.revision);
+        if(e.kind==='lock')this.locked=e.through;
+        break;
+      }
+      case 'rename-account':{
+        const a=this.account(c.account);if(a.status==='recycled')throw new Error('BUSINESS_ACCOUNT_INACTIVE');
+        this.accounts.set(a.id,Object.freeze({...a,label:c.label}));break;
+      }
+      case 'close-account':case 'reopen-account':case 'recycle-account':case 'restore-account':{
+        const a=this.account(c.account);if(c.date.slice(0,7)<=this.locked)throw new Error('MONTH_LOCKED');
+        const transitions={'close-account':['active','closed'],'reopen-account':['closed','active'],'recycle-account':['closed','recycled'],'restore-account':['recycled','closed']};
+        const [from,to]=transitions[c.kind];if(a.status!==from)throw new Error('BUSINESS_STATUS');
+        if(c.kind==='close-account'||c.kind==='recycle-account'){
+          const b=this.balance(a,c.date.slice(0,7));
+          if(b.principal!==0n||b.due!==0n||b.wallet!==0n)throw new Error('BUSINESS_NONZERO');
+          if([...this.promises.values()].some(p=>p.account===a.id&&p.status==='pending'))throw new Error('BUSINESS_PENDING_PROMISE');
+        }
+        this.accounts.set(a.id,Object.freeze({...a,status:to}));break;
+      }
+      case 'link-guarantor':case 'unlink-guarantor':{
+        this.active(c.account);if(this.directory.get(c.guarantor)?.role!=='guarantor')throw new Error('BUSINESS_GUARANTOR');
+        const set=this.guarantees.get(c.account)??new Set();
+        if(c.kind==='link-guarantor'){if(set.has(c.guarantor))throw new Error('BUSINESS_GUARANTOR_EXISTS');set.add(c.guarantor);}
+        else if(!set.delete(c.guarantor))throw new Error('BUSINESS_GUARANTOR_UNKNOWN');
+        this.guarantees.set(c.account,set);break;
+      }
+      case 'promise-create':case 'promise-edit':{
+        this.active(c.account);const previous=this.promises.get(c.promise);
+        if(c.kind==='promise-create'?previous!==undefined:(!previous||previous.account!==c.account||previous.status!=='pending'))throw new Error('BUSINESS_PROMISE_STATE');
+        this.promises.set(c.promise,Object.freeze({id:c.promise,account:c.account,dueDate:c.dueDate,note:c.note,status:'pending'}));break;
+      }
+      case 'promise-complete':case 'promise-reopen':case 'promise-cancel':{
+        const p=this.promises.get(c.promise);if(!p)throw new Error('BUSINESS_PROMISE_UNKNOWN');
+        const reopen=c.kind==='promise-reopen';this.active(p.account);
+        if(reopen?p.status==='pending':p.status!=='pending')throw new Error('BUSINESS_PROMISE_STATE');
+        this.promises.set(p.id,Object.freeze({...p,status:reopen?'pending':c.kind==='promise-complete'?'completed':'cancelled'}));break;
+      }
+    }
+    this.events.set(c.id,w);this.last=c.date;
+  }
+  reconcile(){
+    const financial=this.finance.reconcile(),directory=this.directory.reconcile();
+    if(!financial.ok||!directory.ok)throw new Error('BUSINESS_RECONCILIATION');
+    for(const a of this.accounts.values()){
+      if(this.directory.get(a.customer)?.role!=='customer')throw new Error('BUSINESS_RECONCILIATION');
+      const b=this.balance(a,this.last.slice(0,7));if(a.status!=='active'&&(b.principal!==0n||b.due!==0n||b.wallet!==0n))throw new Error('BUSINESS_RECONCILIATION');
+    }
+    for(const [key,ids] of this.guarantees){if(!this.accounts.has(key)||[...ids].some(g=>this.directory.get(g)?.role!=='guarantor'))throw new Error('BUSINESS_RECONCILIATION');}
+    for(const p of this.promises.values())if(!this.accounts.has(p.account))throw new Error('BUSINESS_RECONCILIATION');
+    return Object.freeze({ok:true,events:this.events.size,accounts:this.accounts.size,financial,directory});
+  }
+}
+function replay(owner,log){
+  if(!Array.isArray(log)||log.length>MAX_EVENTS||Object.keys(log).length!==log.length)throw new Error('BUSINESS_LIMIT');
+  const p=new Projection(owner);
+  for(const w of log){const c=checked(decode(w),owner);p.apply(c,w);}
+  p.reconcile();return p;
+}
+export class BusinessLedger{
+  #owner;#p;
+  constructor(owner){this.#owner=id(owner);this.#p=new Projection(owner);}
+  static restore(owner,log){const b=new BusinessLedger(owner);b.#p=replay(owner,log);return b;}
+  get revision(){return BigInt(this.#p.events.size);}
+  snapshot(){return Object.freeze([...this.#p.events.values()]);}
+  reconcile(){return this.#p.reconcile();}
+  commit(commands,expected){
+    if(typeof expected!=='bigint'||expected<0n||expected>this.revision)throw new Error('BUSINESS_VERSION');
+    const pending=new Map();let duplicates=0;
+    for(const raw of copyFinancialCommands(commands)){
+      const c=checked(raw,this.#owner),w=encode(c);
+      const prior=this.#p.events.get(c.id)??pending.get(c.id);
+      if(prior!==undefined){if(prior!==w)throw new Error('BUSINESS_ID_CONFLICT');duplicates++;}
+      else pending.set(c.id,w);
+    }
+    if(pending.size===0)return Object.freeze({posted:0,duplicates,revision:this.revision});
+    if(expected!==this.revision)throw new Error('BUSINESS_VERSION');
+    if(this.#p.events.size+pending.size>MAX_EVENTS)throw new Error('BUSINESS_LIMIT');
+    const next=replay(this.#owner,[...this.snapshot(),...pending.values()]);
+    this.#p=next;return Object.freeze({posted:pending.size,duplicates,revision:this.revision});
+  }
+  profiles(filters){return this.#p.directory.search(filters);}
+  account(key,ym){
+    month(ym);const a=this.#p.account(key);
+    return Object.freeze({...a,...(ym>=a.opened.slice(0,7)?this.#p.balance(a,ym):{principal:null,due:null,wallet:null}),
+      guarantors:Object.freeze([...(this.#p.guarantees.get(key)??[])].sort().map(g=>this.#p.directory.get(g)))});
+  }
+  accounts(ym,{customer,status='all',type='all',query=''}={}){
+    month(ym);if(customer!==undefined&&this.#p.directory.get(customer)?.role!=='customer')throw new Error('BUSINESS_CUSTOMER_REQUIRED');
+    if(!['all','active','closed','recycled'].includes(status)||!['all','loan','udhaari'].includes(type))throw new Error('BUSINESS_FILTER');
+    const q=text(query,200).trim().toLowerCase(),matches=new Set(this.#p.directory.search({query}).map(p=>p.id));
+    return Object.freeze([...this.#p.accounts.values()].filter(a=>(customer===undefined||a.customer===customer)&&(status==='all'||a.status===status)&&
+      (type==='all'||type===a.type)&&(!q||matches.has(a.customer)||a.label.toLowerCase().includes(q))).sort((a,b)=>a.id.localeCompare(b.id,'en')).map(a=>this.account(a.id,ym)));
+  }
+  customer360(customer,ym){
+    const p=this.#p.directory.get(customer);if(p?.role!=='customer')throw new Error('BUSINESS_CUSTOMER_REQUIRED');
+    return Object.freeze({profile:p,guarantors:this.#p.directory.linked(customer),accounts:this.accounts(ym,{customer}),
+      promises:Object.freeze([...this.#p.promises.values()].filter(x=>this.#p.account(x.account).customer===customer))});
+  }
+  promises({status='all',asOf}={}){
+    if(!['all','pending','completed','cancelled','overdue','today','upcoming'].includes(status))throw new Error('BUSINESS_FILTER');
+    if(asOf!==undefined)day(asOf);if(['overdue','today','upcoming'].includes(status)&&asOf===undefined)throw new Error('BUSINESS_DATE');
+    return Object.freeze([...this.#p.promises.values()].filter(p=>status==='all'||p.status===status||
+      (p.status==='pending'&&((status==='overdue'&&p.dueDate<asOf)||(status==='today'&&p.dueDate===asOf)||(status==='upcoming'&&p.dueDate>asOf)))).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.id.localeCompare(b.id)));
+  }
+  entries(){return this.#p.finance.entries();}
+  report(from,to){return this.#p.finance.report(from,to);}
+  history(){return Object.freeze(this.snapshot().map(decode));}
+}

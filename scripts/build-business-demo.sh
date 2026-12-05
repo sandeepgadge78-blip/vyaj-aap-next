@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+tsc -p tsconfig.finance.json
+tsc -p tsconfig.customers.json
+mkdir -p dist/business-demo/dist/finance dist/business-demo/dist/customers dist/business-demo/packages/accounts/src dist/business-demo/packages/data/src
+cp apps/web/business-demo/index.html apps/web/business-demo/style.css apps/web/business-demo/main.mjs dist/business-demo/
+cp dist/finance/*.js dist/business-demo/dist/finance/
+cp dist/customers/*.js dist/business-demo/dist/customers/
+cp packages/accounts/src/business-ledger.mjs packages/accounts/src/business-views.mjs dist/business-demo/packages/accounts/src/
+cp packages/data/src/command-copy.mjs dist/business-demo/packages/data/src/
