@@ -40,6 +40,41 @@ export async function openFixture({name,bytes,owner='demo',stream='ledger',basic
       const file=entry.download(await authorize('export',entry.digest,'123456'));
       return (await backup.previewRestore(file,secret)).summary;
     },
+    vaultStatus:()=>backup.vault.status(),
+    listEntries:opts=>backup.vault.listEntries(opts),
+    async configureRetention(secret,halfMonthlyEnabled,authorized=true){
+      const plan=await backup.vault.prepareConfigureRetention(secret,{halfMonthlyEnabled});
+      const permit=authorized?await authorize('export',plan.digest,'123456'):{};
+      return plan.apply(permit);
+    },
+    async saveProtectedCopy(secret,tier,authorized=true){
+      const plan=await backup.vault.prepareSaveCopy(secret,tier);
+      const permit=authorized?await authorize('export',plan.digest,'123456'):{};
+      return plan.save(permit);
+    },
+    async finalizeMonth(secret,month,pruneRedundant=false,authorized=true){
+      const plan=await backup.vault.prepareMonthlyFinal(secret,month,{pruneRedundant});
+      const permit=authorized?await authorize('month-close',plan.digest,'123456'):{};
+      return plan.finalize(permit);
+    },
+    async pruneMonth(secret,month,authorized=true){
+      const plan=await backup.vault.preparePruneMonth(secret,month);
+      const permit=authorized?await authorize('delete',plan.digest,'123456'):{};
+      return plan.prune(permit);
+    },
+    async tamperVaultCopy(time){
+      const db=await openDb('vyaj-backups:'+name,1);
+      try{
+        const tx=db.transaction('copies','readwrite'),store=tx.objectStore('copies');
+        const req=store.get([owner,stream,time]);
+        req.onsuccess=()=>{
+          const value=req.result;
+          value.file=new Blob(['tampered'],{type:'application/octet-stream'});
+          store.put(value,[owner,stream,time]);
+        };
+        await done(tx);
+      }finally{db.close();}
+    },
     failVaultWrite(){
       const original=IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put=function(...args){
