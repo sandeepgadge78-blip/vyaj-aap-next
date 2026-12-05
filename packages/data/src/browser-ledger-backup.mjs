@@ -1,3 +1,4 @@
+import {createLocalBackupVault} from '../../backup/src/local-backup-vault.mjs';
 import {UnifiedLedger} from '../../../dist/finance/unified.js';
 import {calendarDay} from '../../../dist/finance/core.js';
 import {copyLog,checkpointAnchor,sealCheckpoint} from './browser-checkpoint.mjs';
@@ -54,12 +55,20 @@ async function restoreRows(owner,stream,key,{log,headLog,summary}){
 // प्रत्येक export एका owner आणि stream चा आहे. Recovery key आणि login माहिती फाइलमध्ये जात नाही.
 export function createBrowserLedgerBackup({name,port,owner,stream,key,gate,session}){
   const guard=()=>gate.assert(session,owner);
+  async function snapshot(){
+    guard();
+    const state=await storedState(port,owner,stream,key);
+    guard();
+    return {version:1,owner,stream,createdBusinessDate:businessDay.format(new Date()),...state};
+  }
+  const vault=createLocalBackupVault({name,owner,stream,gate,session,snapshot,seal:async(payload,secret)=>{
+    validate(payload,owner,stream);
+    return sealArchive(payload,secret);
+  }});
   return Object.freeze({
+    vault,
     async prepareExport(secret){
-      guard();
-      const state=await storedState(port,owner,stream,key);
-      guard();
-      const payload={version:1,owner,stream,createdBusinessDate:businessDay.format(new Date()),...state};
+      const payload=await snapshot();
       const {summary}=validate(payload,owner,stream);
       const {file,fingerprint}=await sealArchive(payload,secret);
       const digest=await archiveApproval('export',name,owner,stream,fingerprint);

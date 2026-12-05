@@ -13,14 +13,14 @@ const event=id=>({id,date,kind:'manual',entry:{id,date,postings:[
 ]}});
 const importKey=bytes=>crypto.subtle.importKey('raw',Uint8Array.from(bytes),'AES-GCM',false,['encrypt','decrypt']);
 
-export async function openFixture({name,bytes,owner='demo',stream='ledger',basic=false,generated=false,fromFile=false,secret}){
+export async function openFixture({name,bytes,owner='demo',stream='ledger',basic=false,generated=false,fromFile=false,secret,activeTestClock=false}){
   const selectedFile=()=>document.querySelector('input[type=file]').files[0];
   let key;
   if(fromFile)key=await deriveRestoreLedgerKey(selectedFile(),secret,owner,stream);
   else if(generated)key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   else key=await importKey(bytes);
   const gate=basic?new OwnerSessionGate(owner):
-    new AppLockController({owner,verifyOwner:async()=>owner,verifyPin:async pin=>pin==='123456'});
+    new AppLockController({owner,...(activeTestClock?{clock:()=>100}:{}),verifyOwner:async()=>owner,verifyPin:async pin=>pin==='123456'});
   if(!basic)await gate.authenticate();
   const session=basic?gate.unlock(owner):await gate.unlock('123456');
   const {service,backup,close}=await openWebFinancialService({name,key,owner,stream,gate,session});
@@ -28,6 +28,29 @@ export async function openFixture({name,bytes,owner='demo',stream='ledger',basic
   const authorize=(action,digest,pin)=>gate.authorizeCritical(session,action,digest,pin);
   return {
     newSecret:createBackupRecoveryKey,
+    async schedule(secret,authorized=true){
+      const plan=await backup.vault.prepareSchedule(secret,error=>{document.documentElement.dataset.scheduleError=error.message;});
+      const permit=authorized?await authorize('export',plan.digest,'123456'):{};
+      return plan.start(permit);
+    },
+    stopSchedule:()=>backup.vault.stop(),
+    listCopies:before=>backup.vault.list(before),
+    async previewCopy(time,secret){
+      const entry=await backup.vault.prepareDownload(time);
+      const file=entry.download(await authorize('export',entry.digest,'123456'));
+      return (await backup.previewRestore(file,secret)).summary;
+    },
+    failVaultWrite(){
+      const original=IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put=function(...args){
+        const request=original.apply(this,args);
+        if(this.name==='clocks'){
+          IDBObjectStore.prototype.put=original;
+          request.onsuccess=()=>this.transaction.abort();
+        }
+        return request;
+      };
+    },
     async prepareExport(secret){
       exportPlan=await backup.prepareExport(secret);
       return exportPlan.summary;

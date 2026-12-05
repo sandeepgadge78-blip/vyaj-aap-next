@@ -16,6 +16,6 @@ export async function openWebFinancialService({name,gate,owner,stream,key,sessio
     };
     const service=new FinancialCheckpointService({port,journal,restore:UnifiedLedger.restore,gate:recoveryGate,owner,stream,key,session});
     const backup=createBrowserLedgerBackup({name,port,owner,stream,key,gate:recoveryGate,session});
-    return Object.freeze({service,backup,close:()=>port.close()});
+    return Object.freeze({service,backup,close:()=>{backup.vault.close();port.close();}});
   }catch(e){port.close();throw e;}
 }
