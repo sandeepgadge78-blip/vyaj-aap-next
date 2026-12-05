@@ -72,10 +72,11 @@ export class IndexedDbCheckpointPort {
     });
   }
 
-  #write(owner,stream,work){
+  #pair(mode,owner,stream,work){
     if(!validId(owner)||!validId(stream))return Promise.reject(new RangeError('ID'));
     return new Promise((resolve,reject)=>{
-      const tx=this.#db.transaction([CHECKPOINTS,HEADS],'readwrite',{durability:'strict'});
+      const options=mode==='readwrite'?{durability:'strict'}:undefined;
+      const tx=this.#db.transaction([CHECKPOINTS,HEADS],mode,options);
       const checkpoints=tx.objectStore(CHECKPOINTS),heads=tx.objectStore(HEADS),id=[owner,stream];
       let result,failure;
       tx.oncomplete=()=>resolve(result);
@@ -100,7 +101,7 @@ export class IndexedDbCheckpointPort {
   initialize(row,beforeWrite){
     const empty=copyCheckpoint(row);
     if(empty.revision!==0)throw new Error('INITIAL_REVISION');
-    return this.#write(empty.owner,empty.stream,({checkpoints,id,row,entry})=>{
+    return this.#pair('readwrite',empty.owner,empty.stream,({checkpoints,id,row,entry})=>{
       if(row)throw new Error('OWNER_EXISTS');
       if(entry!==undefined)throw new Error('JOURNAL_EXISTS');
       beforeWrite?.();
@@ -111,7 +112,7 @@ export class IndexedDbCheckpointPort {
 
   replace(previous,next,beforeWrite){
     const old=copyCheckpoint(previous),candidate=checkReplacement(old,next);
-    return this.#write(old.owner,old.stream,({checkpoints,id,row,entry})=>{
+    return this.#pair('readwrite',old.owner,old.stream,({checkpoints,id,row,entry})=>{
       if(!row||!sameCheckpoint(row,old))throw new Error('CHECKPOINT_CONFLICT');
       if(entry!==undefined&&entry!==LEGACY_CHECKPOINT&&
          (!entry?.pending?.row||!sameCheckpoint(entry.pending.row,candidate)))throw new Error('RECOVERY_INTENT_MISMATCH');
@@ -125,11 +126,26 @@ export class IndexedDbCheckpointPort {
 
   updateJournal(observed,update,beforeWrite){
     const expected=copyCheckpoint(observed);
-    return this.#write(expected.owner,expected.stream,({heads,id,row,entry})=>{
+    return this.#pair('readwrite',expected.owner,expected.stream,({heads,id,row,entry})=>{
       if(!row||!sameCheckpoint(row,expected))throw new Error('CHECKPOINT_READBACK_CONFLICT');
       const next=update(entry);
       beforeWrite?.();
       heads.put(next,id);
+    });
+  }
+
+  snapshot(owner,stream){
+    return this.#pair('readonly',owner,stream,({row,entry})=>({row,entry}));
+  }
+
+  installSnapshot(observed,journal,beforeWrite){
+    const restored=copyCheckpoint(observed);
+    return this.#pair('readwrite',restored.owner,restored.stream,({checkpoints,heads,id,row,entry})=>{
+      if(row!==null||entry!==undefined)throw new Error('RESTORE_TARGET_OCCUPIED');
+      beforeWrite();
+      // दोन्ही नोंदी मिळूनच restore पूर्ण होतो. इथे जुना डेटा बदलता येत नाही.
+      checkpoints.add(restored,id);
+      heads.add(journal,id);
     });
   }
 

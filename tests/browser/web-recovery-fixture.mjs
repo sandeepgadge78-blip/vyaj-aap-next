@@ -1,3 +1,4 @@
+import {createBackupRecoveryKey,deriveRestoreLedgerKey} from '../../packages/backup/src/browser-archive.mjs';
 import {openWebFinancialService} from '../../packages/data/src/web-financial-service.mjs';
 import {IndexedDbCheckpointPort} from '../../packages/data/src/indexeddb-checkpoint.mjs';
 import {IndexedDbRecoveryJournal} from '../../packages/data/src/indexeddb-recovery-journal.mjs';
@@ -12,16 +13,56 @@ const event=id=>({id,date,kind:'manual',entry:{id,date,postings:[
 ]}});
 const importKey=bytes=>crypto.subtle.importKey('raw',Uint8Array.from(bytes),'AES-GCM',false,['encrypt','decrypt']);
 
-export async function openFixture({name,bytes,owner='demo',stream='ledger',basic=false}){
-  const key=await importKey(bytes);
+export async function openFixture({name,bytes,owner='demo',stream='ledger',basic=false,generated=false,fromFile=false,secret}){
+  const selectedFile=()=>document.querySelector('input[type=file]').files[0];
+  let key;
+  if(fromFile)key=await deriveRestoreLedgerKey(selectedFile(),secret,owner,stream);
+  else if(generated)key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  else key=await importKey(bytes);
   const gate=basic?new OwnerSessionGate(owner):
     new AppLockController({owner,verifyOwner:async()=>owner,verifyPin:async pin=>pin==='123456'});
   if(!basic)await gate.authenticate();
   const session=basic?gate.unlock(owner):await gate.unlock('123456');
-  const {service,close}=await openWebFinancialService({name,key,owner,stream,gate,session});
+  const {service,backup,close}=await openWebFinancialService({name,key,owner,stream,gate,session});
+  let exportPlan,restorePlan;
+  const authorize=(action,digest,pin)=>gate.authorizeCritical(session,action,digest,pin);
   return {
+    newSecret:createBackupRecoveryKey,
+    async prepareExport(secret){
+      exportPlan=await backup.prepareExport(secret);
+      return exportPlan.summary;
+    },
+    async download(pin='123456'){
+      const file=exportPlan.download(await authorize('export',exportPlan.digest,pin));
+      const a=document.createElement('a'),url=URL.createObjectURL(file);
+      a.href=url;a.download='ledger.vyaj';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    },
+    denyExport:()=>exportPlan.download({}),
+    async preview(secret){
+      restorePlan=await backup.previewRestore(selectedFile(),secret);
+      return restorePlan.summary;
+    },
+    async apply(pin='123456'){return restorePlan.apply(await authorize('restore',restorePlan.digest,pin));},
+    denyRestore:()=>restorePlan.apply({}),
+    lock:()=>gate.lock(),
+    failNext(method){
+      const type=method==='replace'?IndexedDbCheckpointPort:IndexedDbRecoveryJournal;
+      const original=type.prototype[method];
+      type.prototype[method]=function(){type.prototype[method]=original;throw new Error('TEST_INTERRUPTED');};
+    },
+    abortInstall(){
+      const original=IDBObjectStore.prototype.add;
+      IDBObjectStore.prototype.add=function(...args){
+        const request=original.apply(this,args);
+        if(this.name==='recoveryHeads'){
+          IDBObjectStore.prototype.add=original;
+          request.onsuccess=()=>this.transaction.abort();
+        }
+        return request;
+      };
+    },
     initialize:()=>service.initialize(),inspect:()=>service.inspectRecovery(),
-    commit:(anchor,id='payment')=>service.commit([event(id)],0n,anchor),
+    commit:(anchor,id='payment',revision=0n)=>service.commit([event(id)],revision,anchor),
     unauthorised:anchor=>service.resumeRecovery(anchor,{}),
     async resume(anchor,pin='123456'){
       const permit=await gate.authorizeCritical(session,'restore',anchor,pin);

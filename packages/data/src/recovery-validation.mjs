@@ -22,14 +22,18 @@ export async function checkedAppend(head,previous,next,owner,stream,key){
   return candidate;
 }
 
-export async function classifyRecovery({head,pending},observed,owner,stream,key){
+export async function inspectRecoveryCheckpoint({head,pending},observed,owner,stream,key){
   if(observed===null)throw new Error('CHECKPOINT_MISSING');
   const current=await checkedCheckpoint(observed,owner,stream,key);
   if(pending){
     const candidate=await checkedCheckpoint(pending.row,owner,stream,key,pending.anchor);
-    if(current.anchor===pending.anchor&&current.row.revision===candidate.row.revision)return 'candidate-observed';
+    if(current.anchor===pending.anchor&&current.row.revision===candidate.row.revision)return {status:'candidate-observed',log:candidate.log};
     if(current.anchor===head.anchor&&current.row.revision===head.revision&&
-       current.log.every((wire,i)=>wire===candidate.log[i]))return 'awaiting-write';
-  }else if(current.anchor===head.anchor&&current.row.revision===head.revision)return 'confirmed';
+       current.log.every((wire,i)=>wire===candidate.log[i]))return {status:'awaiting-write',log:candidate.log};
+  }else if(current.anchor===head.anchor&&current.row.revision===head.revision)return {status:'confirmed',log:current.log};
   throw new Error('RECOVERY_CONFLICT');
+}
+
+export async function classifyRecovery(record,observed,owner,stream,key){
+  return (await inspectRecoveryCheckpoint(record,observed,owner,stream,key)).status;
 }

@@ -1,3 +1,4 @@
+import {createBrowserLedgerBackup} from './browser-ledger-backup.mjs';
 import {UnifiedLedger} from '../../../dist/finance/unified.js';
 import {FinancialCheckpointService} from './financial-checkpoint-service.mjs';
 import {IndexedDbCheckpointPort} from './indexeddb-checkpoint.mjs';
@@ -14,6 +15,7 @@ export async function openWebFinancialService({name,gate,owner,stream,key,sessio
       consumeCritical(){throw new Error('CRITICAL_DENIED');}
     };
     const service=new FinancialCheckpointService({port,journal,restore:UnifiedLedger.restore,gate:recoveryGate,owner,stream,key,session});
-    return Object.freeze({service,close:()=>port.close()});
+    const backup=createBrowserLedgerBackup({name,port,owner,stream,key,gate:recoveryGate,session});
+    return Object.freeze({service,backup,close:()=>port.close()});
   }catch(e){port.close();throw e;}
 }
