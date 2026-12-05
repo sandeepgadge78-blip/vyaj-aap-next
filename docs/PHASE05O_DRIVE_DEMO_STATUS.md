@@ -23,3 +23,6 @@ Baseline: develop f732218fe57df29bb57354de66cf098fabfe53e5 (Phase 05N). Additive
 Google Drive developer references:
 - https://developers.google.com/workspace/drive/api/guides/create-file
 - https://developers.google.com/workspace/drive/api/reference/rest/v3/files/generateIds
+
+## Superseding handoff
+Phase 05P adds the durable intent/receipt journal. Continue from [the current Phase 05P handoff](PHASE05P_DRIVE_JOURNAL_STATUS.md).

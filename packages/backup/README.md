@@ -23,3 +23,6 @@ Web financial service च्या `backup` API मधून एका माल
 
 ## Demo Drive upload (Phase 05O)
 Existing encrypted vault copy, its recovery key, and an explicitly provisioned `createDemoDriveTransport` adapter are required. Call `vault.prepareDriveUpload(time, recoveryKey, transport)`, record its returned `fileId`, authorize `export` for its digest with PIN, and call `plan.upload(permit)`. After an ambiguous result, prepare the same copy using the same file ID and obtain a new permit. Only use the 00-DEMO folder; never upload real data from this phase. See [Phase 05O status and resume checklist](../../docs/PHASE05O_DRIVE_DEMO_STATUS.md).
+
+## Persistent demo Drive retry journal (Phase 05P)
+The vault now persists the reserved file ID before upload and automatically reuses it for the same encrypted fingerprint and destination across tabs and reloads. `plan.receipt` and `vault.driveUploadStatus(time, transport)` expose pending/verified local status. A fresh PIN permit is required on retry; local success is recorded only after verified remote readback. Pending archive copies are protected from monthly pruning. See [Phase 05P status and resume checklist](../../docs/PHASE05P_DRIVE_JOURNAL_STATUS.md) for limitations and next steps.

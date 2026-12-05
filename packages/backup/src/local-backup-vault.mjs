@@ -2,6 +2,7 @@ import {prepareDemoDriveUpload} from './drive-demo-upload.mjs';
 const interval=5*60*60*1000;
 const encoder=new TextEncoder();
 const businessDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'});
+const isDriveId=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(s);
 const isHash=s=>typeof s==='string'&&s.length===64&&/^[0-9a-f]+$/.test(s);
 const isMonth=s=>typeof s==='string'&&/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 const isDate=s=>typeof s==='string'&&/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s);
@@ -112,21 +113,56 @@ function reserveSlot(store,partition,now,fail,onSlot){
     }catch(error){fail(error);}
   };
 }
-function pruneMonthInTx(copiesStore,partition,targetMonth,clock,retention,fail,onDone){
+// Drive intent हा त्याच database मधील स्वतंत्र key namespace आहे; जुना schema बदलत नाही.
+function driveKey(partition,transport,fingerprint){
+  const {accountId,rootId,folderId}=transport?.destination??{};
+  if(![accountId,rootId,folderId].every(isDriveId)||rootId===folderId||!isHash(fingerprint))
+    throw new Error('DRIVE_DESTINATION');
+  return [...partition,'drive-upload',accountId,rootId,folderId,fingerprint];
+}
+function checkedDriveIntent(raw,key,expectedBytes){
+  if(raw===undefined)return null;
+  if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||
+     Object.keys(raw).length!==6||raw.version!==1||raw.fingerprint!==key[6]||
+     !isDriveId(raw.fileId)||raw.fileId===key[4]||raw.fileId===key[5]||
+     !Number.isSafeInteger(raw.bytes)||raw.bytes<54||raw.bytes>8*1024*1024+2100||
+     (expectedBytes!==undefined&&raw.bytes!==expectedBytes)||
+     !['pending','verified'].includes(raw.status)||
+     (raw.status==='pending'?raw.verifiedAt!==null:
+       !Number.isSafeInteger(raw.verifiedAt)||raw.verifiedAt<0))throw new Error('DRIVE_JOURNAL_INTEGRITY');
+  return Object.freeze({...raw});
+}
+function pruneMonthInTx(copiesStore,clocksStore,partition,targetMonth,clock,retention,fail,onDone){
   const range=IDBKeyRange.bound([...partition,0],[...partition,Number.MAX_SAFE_INTEGER]);
-  const deletedTimes=[];
-  const req=copiesStore.openCursor(range);
-  req.onsuccess=()=>{
+  const pendingFingerprints=new Set(),deletedTimes=[];
+  const prefix=[...partition,'drive-upload'];
+  // Pending backup चे मूळ encrypted bytes remote verification पूर्ण होईपर्यंत जपले जातात.
+  const intents=clocksStore.openCursor(IDBKeyRange.bound(prefix,[...prefix,[]],false,true));
+  intents.onsuccess=()=>{
     try{
-      const cursor=req.result;
-      if(!cursor){onDone(deletedTimes);return;}
-      const time=cursor.key[2],copy=cursor.value;
-      const meta=copyMeta(time,copy);
-      if(meta.month===targetMonth&&!isProtected(time,copy,clock,retention)){
-        cursor.delete();
-        deletedTimes.push(time);
+      const entry=intents.result;
+      if(entry){
+        const key=entry.key;
+        if(key.length!==7||!key.slice(3,6).every(isDriveId)||key[4]===key[5]||!isHash(key[6]))throw new Error('DRIVE_JOURNAL_INTEGRITY');
+        const intent=checkedDriveIntent(entry.value,key);
+        if(!intent)throw new Error('DRIVE_JOURNAL_INTEGRITY');
+        if(intent.status==='pending')pendingFingerprints.add(intent.fingerprint);
+        entry.continue();return;
       }
-      cursor.continue();
+      const req=copiesStore.openCursor(range);
+      req.onsuccess=()=>{
+        try{
+          const cursor=req.result;
+          if(!cursor){onDone(deletedTimes);return;}
+          const time=cursor.key[2],copy=cursor.value;
+          const meta=copyMeta(time,copy);
+          if(meta.month===targetMonth&&!isProtected(time,copy,clock,retention)&&!pendingFingerprints.has(copy.fingerprint)){
+            cursor.delete();
+            deletedTimes.push(time);
+          }
+          cursor.continue();
+        }catch(error){fail(error);}
+      };
     }catch(error){fail(error);}
   };
 }
@@ -368,7 +404,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
               };
               clocks.put(next,retentionKey);
               if(pruneRedundant){
-                pruneMonthInTx(copies,partition,month,clock,next,fail,deletedTimes=>{
+                pruneMonthInTx(copies,clocks,partition,month,clock,next,fail,deletedTimes=>{
                   setResult(Object.freeze({month,time:slot,fingerprint:archive.fingerprint,pendingEvents,deletedTimes}));
                 });
               }else{
@@ -410,7 +446,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
             const current=checkedRetention(raw,keyId);
             if(current.permanent[month]?.time!==perm.time||current.permanent[month]?.fingerprint!==perm.fingerprint)
               throw new Error('VAULT_CONFLICT');
-            pruneMonthInTx(copies,partition,month,clock,current,fail,deletedTimes=>{
+            pruneMonthInTx(copies,clocks,partition,month,clock,current,fail,deletedTimes=>{
               setResult(Object.freeze({month,keptPermanentTime:perm.time,deletedTimes}));
             });
           });
@@ -482,13 +518,118 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
       });
       guard();return result;
     },
+    async driveUploadStatus(time,transport){
+      guard();
+      if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');
+      const handle=await db(),copy=await copyAt(handle,time);
+      const key=driveKey(partition,transport,copy.fingerprint);
+      const status=await transaction(handle,['clocks'],'readonly',(tx,read)=>{
+        read(tx.objectStore('clocks').get(key),raw=>checkedDriveIntent(raw,key,copy.file.size));
+      });
+      guard();return status;
+    },
     async prepareDriveUpload(time,secret,transport,fileId){
       guard();
       if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');
-      const copy=await copyAt(await db(),time);
+      if(typeof transport?.reserveId!=='function'||typeof transport?.publish!=='function')throw new Error('DRIVE_ADAPTER');
+      const handle=await db(),copy=await copyAt(handle,time);
       await verifyCopyWithSecret(copy,secret);
-      return prepareDemoDriveUpload({transport,gate,session,owner,stream,file:copy.file,
-        fingerprint:copy.fingerprint,fileId,assertCurrent:guard});
+      const key=driveKey(partition,transport,copy.fingerprint);
+      const [accountId,rootId,folderId]=key.slice(3,6);
+      // Mutable caller configuration बदलली तरी आधी मंजूर केलेले destination वापरले जाते.
+      const destination=Object.freeze({accountId,rootId,folderId});
+      const assertDestination=()=>{
+        guard();
+        const current=transport.destination;
+        if(current?.accountId!==accountId||current.rootId!==rootId||current.folderId!==folderId)
+          throw new Error('DRIVE_DESTINATION_CHANGED');
+      };
+      function checkId(id){
+        if(!isDriveId(id)||id===rootId||id===folderId)throw new Error('DRIVE_ID');
+        return id;
+      }
+      if(fileId!==undefined)checkId(fileId);
+      async function readIntent(){
+        return transaction(handle,['clocks'],'readonly',(tx,read)=>{
+          read(tx.objectStore('clocks').get(key),raw=>checkedDriveIntent(raw,key,copy.file.size));
+        });
+      }
+      const before=await readIntent();
+      assertDestination();
+      if(before&&fileId!==undefined&&before.fileId!==fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+      const candidate=before?.fileId??fileId??await transport.reserveId(assertDestination);
+      checkId(candidate);assertDestination();
+      // दोन tabs ने स्वतंत्र IDs reserve केले तरी transaction मध्ये एकच ID कायमचा निवडला जातो.
+      const intent=await transaction(handle,['clocks','copies'],'readwrite',(tx,read)=>{
+        const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
+        read(copies.get([...partition,time]),currentCopy=>{
+          assertDestination();
+          if(!currentCopy||currentCopy.fingerprint!==copy.fingerprint||
+             !(currentCopy.file instanceof Blob)||currentCopy.file.size!==copy.file.size)
+            throw new Error('DRIVE_SOURCE_CHANGED');
+          read(clocks.get(key),raw=>{
+            assertDestination();
+            const existing=checkedDriveIntent(raw,key,copy.file.size);
+            if(existing){
+              if(fileId!==undefined&&existing.fileId!==fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+              return existing;
+            }
+            const next={version:1,fileId:candidate,fingerprint:copy.fingerprint,bytes:copy.file.size,
+              status:'pending',verifiedAt:null};
+            clocks.add(next,key);return Object.freeze(next);
+          });
+        });
+      });
+      assertDestination();
+      const boundTransport=Object.freeze({destination,reserveId:()=>transport.reserveId(assertDestination),
+        async publish(args,check){
+          // PIN permit आधीच वापरली आहे. पुनर्पडताळणी सुरू होताना जुन्या success receipt वर विसंबू नये.
+          await transaction(handle,['clocks','copies'],'readwrite',(tx,read)=>{
+            const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
+            read(copies.get([...partition,time]),source=>{
+              check();
+              if(!source||source.fingerprint!==copy.fingerprint||!(source.file instanceof Blob)||source.file.size!==copy.file.size)
+                throw new Error('DRIVE_SOURCE_CHANGED');
+              read(clocks.get(key),raw=>{
+                check();
+                const existing=checkedDriveIntent(raw,key,copy.file.size);
+                if(!existing||existing.fileId!==intent.fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+                clocks.put({...existing,status:'pending',verifiedAt:null},key);
+              });
+            });
+          });
+          check();
+          return transport.publish(args,check);
+        }});
+      const plan=await prepareDemoDriveUpload({transport:boundTransport,gate,session,owner,stream,file:copy.file,
+        fingerprint:copy.fingerprint,fileId:intent.fileId,assertCurrent:assertDestination});
+      return Object.freeze({...plan,receipt:intent,async upload(permit){
+        assertDestination();
+        // Intent हरवली किंवा बदलली तर cloud write करण्याऐवजी सुरक्षितपणे थांबा.
+        const current=await readIntent();
+        assertDestination();
+        if(!current||current.fileId!==intent.fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+        const receipt=await plan.upload(permit);
+        assertDestination();
+        if(receipt?.status!=='verified'||receipt.fileId!==intent.fileId||
+           receipt.fingerprint!==copy.fingerprint||receipt.bytes!==copy.file.size)
+          throw new Error('DRIVE_RECEIPT_INVALID');
+        // Remote readback नंतरच verified. Local commit अयशस्वी झाल्यास त्याच ID ने retry.
+        const stored=await transaction(handle,['clocks'],'readwrite',(tx,read)=>{
+          const clocks=tx.objectStore('clocks');
+          read(clocks.get(key),raw=>{
+            assertDestination();
+            const existing=checkedDriveIntent(raw,key,copy.file.size);
+            if(!existing||existing.fileId!==intent.fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+            const now=Date.now();
+            if(!Number.isSafeInteger(now)||now<0)throw new Error('VAULT_CLOCK');
+            const next={...existing,status:'verified',verifiedAt:Math.max(now,existing.verifiedAt??0)};
+            clocks.put(next,key);return Object.freeze(next);
+          });
+        });
+        assertDestination();
+        return Object.freeze({...receipt,receipt:stored});
+      }});
     },
     async prepareDownload(time){
       if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');

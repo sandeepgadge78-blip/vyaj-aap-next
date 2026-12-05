@@ -217,3 +217,95 @@ test('Drive plan integrates verified local archive with owner export permit',asy
   assert.match(result.fingerprint,/^[a-f0-9]{64}$/);
   assert.deepEqual(await f.call(p,'listCopies'),[time]);
 });
+
+test('Drive intent is committed across tabs and same ID is reused after reload',async t=>{
+  const {f,p,secret}=await setup(t);
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  const [time]=await f.call(p,'listCopies');
+  const b=await f.open();
+  const [a1,b1]=await Promise.all([f.call(p,'prepareDrive',time,secret,'reserved-A'),
+    f.call(b,'prepareDrive',time,secret,'reserved-B')]);
+  assert.equal(a1.fileId,b1.fileId);
+  assert.equal(a1.digest,b1.digest);
+  assert.equal(a1.receipt.status,'pending');
+  assert.equal(await f.call(p,'driveSends'),0);
+  await assert.rejects(f.call(p,'uploadDrive',false),/CRITICAL_DENIED/);
+  assert.equal((await f.call(b,'driveStatus',time)).status,'pending');
+  await p.close();await b.close();
+  const c=await f.open(),r=await f.call(c,'prepareDrive',time,secret,'reserved-C');
+  assert.equal(r.fileId,a1.fileId);assert.equal(r.reservations,0);
+  const out=await f.call(c,'uploadDrive');
+  assert.equal(out.receipt.status,'verified');assert.equal(out.fileId,a1.fileId);
+  await c.close();
+  const d=await f.open();
+  assert.deepEqual(await f.call(d,'driveStatus',time),out.receipt);
+  const next=await f.call(d,'prepareDrive',time,secret,'reserved-D');
+  assert.equal(next.fileId,a1.fileId);assert.equal(next.reservations,0);
+  assert.equal((await f.call(d,'uploadDrive')).fileId,a1.fileId);
+  await f.call(d,'prepareDrive',time,secret,'reserved-E','lost');
+  await assert.rejects(f.call(d,'uploadDrive'),/DRIVE_NETWORK_RECHECK/);
+  assert.equal((await f.call(d,'driveStatus',time)).status,'pending');
+});
+
+test('lost response and invalid receipt never switch ID; scope and conflict checked',async t=>{
+  const {f,p,secret,now}=await setup(t);
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  assert.equal(await f.call(p,'driveStatus',now),null);
+  await f.call(p,'prepareDrive',now,secret,'first-id','lost');
+  await assert.rejects(f.call(p,'uploadDrive'),/DRIVE_NETWORK_RECHECK/);
+  assert.equal((await f.call(p,'driveStatus',now)).status,'pending');
+  const next=await f.call(p,'prepareDrive',now,secret,'second-id','bad');
+  assert.equal(next.fileId,'first-id');
+  await assert.rejects(f.call(p,'uploadDrive'),/DRIVE_RECEIPT_INVALID/);
+  assert.equal((await f.call(p,'driveStatus',now)).status,'pending');
+  await assert.rejects(f.call(p,'prepareDrive',now,secret,'second-id','ok','different-id'),/DRIVE_INTENT_CONFLICT/);
+  const another={accountId:'other-account',rootId:'other-root',folderId:'other-folder'};
+  assert.equal(await f.call(p,'driveStatus',now,another),null);
+  const separate=await f.call(p,'prepareDrive',now,secret,'other-id','ok',undefined,another);
+  assert.equal(separate.fileId,'other-id');
+  assert.equal((await f.call(p,'driveStatus',now)).fileId,'first-id');
+  const other=await f.open({owner:'other'});
+  await assert.rejects(f.call(other,'driveStatus',now),/VAULT_INTEGRITY/);
+  await f.call(p,'prepareDrive',now,secret,'not-used');
+  await f.call(p,'corruptDriveIntent',now);
+  await assert.rejects(f.call(p,'uploadDrive'),/DRIVE_JOURNAL_INTEGRITY/);
+  assert.equal(await f.call(p,'driveSends'),2);
+  await assert.rejects(f.call(p,'prepareDrive',now,secret,'not-used'),/DRIVE_JOURNAL_INTEGRITY/);
+});
+
+test('pending Drive copy survives month cleanup until its remote receipt is verified',async t=>{
+  const {f,p,now,initial,secret}=await setup(t);
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  await f.call(p,'prepareDrive',now,secret,'reserved-pending','lost');
+  await assert.rejects(f.call(p,'uploadDrive'),/DRIVE_NETWORK_RECHECK/);
+  await f.call(p,'commit',initial.anchor);
+  await p.clock.setFixedTime(new Date(now+fiveHours));
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  const final=await f.call(p,'finalizeMonth',secret,'2026-12',true);
+  assert(!final.deletedTimes.includes(now));
+  assert((await f.call(p,'listCopies')).includes(now));
+  const retry=await f.call(p,'prepareDrive',now,secret,'unused-id');
+  assert.equal(retry.fileId,'reserved-pending');
+  await f.call(p,'uploadDrive');
+  const pruned=await f.call(p,'pruneMonth',secret,'2026-12');
+  assert(pruned.deletedTimes.includes(now));
+  assert(!(await f.call(p,'listCopies')).includes(now));
+});
+
+test('failed intent or receipt transaction never loses the retry ID or reports success',async t=>{
+  const {f,p,now,secret}=await setup(t);
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  await f.call(p,'prepareDrive',now,secret,'recover-id');
+  await f.call(p,'failVaultWrite');
+  await assert.rejects(f.call(p,'uploadDrive'),/VAULT_ABORT|AbortError/);
+  assert.equal(await f.call(p,'driveSends'),0);
+  assert.equal((await f.call(p,'driveStatus',now)).status,'pending');
+  await f.call(p,'prepareDrive',now,secret,'unused-id','receipt-fail');
+  await assert.rejects(f.call(p,'uploadDrive'),/VAULT_ABORT|AbortError/);
+  assert.equal(await f.call(p,'driveSends'),1);
+  assert.equal((await f.call(p,'driveStatus',now)).fileId,'recover-id');
+  assert.equal((await f.call(p,'driveStatus',now)).status,'pending');
+  const retry=await f.call(p,'prepareDrive',now,secret,'another-id');
+  assert.equal(retry.fileId,'recover-id');
+  assert.equal((await f.call(p,'uploadDrive')).receipt.status,'verified');
+});
