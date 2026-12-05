@@ -4,6 +4,7 @@ const day=v=>{calendarDay(v);return v;};
 function shift(date,delta){return new Date((calendarDay(date)+delta)*86400000).toISOString().slice(0,10);}
 function monthRange(ym){if(typeof ym!=='string'||!/^\d{4}-\d{2}$/.test(ym))throw new Error('VIEW_MONTH');const first=day(ym+'-01');const [y,m]=ym.split('-').map(Number);return [first,new Date(Date.UTC(y,m,0)).toISOString().slice(0,10)];}
 function category(c){
+  if(c.kind==='cashbook-entry')return 'cashbook-'+c.classification;
   if(c.kind==='convert-account')return 'udhaari-convert';
   if(c.kind==='settle-account')return 'loan-settlement';
   if(c.kind==='open-account')return c.event.kind==='open-loan'?'loan-open':'udhaari-open';
@@ -21,9 +22,9 @@ function rows(ledger,from,to){
   const entries=new Map(ledger.entries().map(e=>[e.id,e]));
   return ledger.history().filter(c=>c.date>=from&&c.date<=to).map(c=>{
     const journal=entries.get(c.id);
-    const amount=c.event?.kind==='settle-posted'?c.event.received:c.event?.kind==='convert-udhaari'?c.event.amount:c.event?.kind==='collect'?c.event.command.amount??null:c.event?.kind==='udhaari'?c.event.command.amount:c.event?.kind==='open-loan'?c.event.principal:null;
+    const amount=c.kind==='cashbook-entry'?c.amount:c.event?.kind==='settle-posted'?c.event.received:c.event?.kind==='convert-udhaari'?c.event.amount:c.event?.kind==='collect'?c.event.command.amount??null:c.event?.kind==='udhaari'?c.event.command.amount:c.event?.kind==='open-loan'?c.event.principal:null;
     return Object.freeze({id:c.id,date:c.date,category:category(c),account:accountId(c),relatedAccount:c.kind==='convert-account'?c.event.loan:null,amount,financial:!!journal,
-      correction:c.event?.kind==='void-payment',target:c.event?.kind==='void-payment'?c.event.target:null,...cash(journal),postings:Object.freeze(journal?.postings??[])});
+      correction:c.kind==='cashbook-correction'||c.event?.kind==='void-payment',target:c.kind==='cashbook-correction'?c.target:c.event?.kind==='void-payment'?c.event.target:null,internalTransfer:c.kind==='cashbook-entry'&&c.classification==='transfer',...cash(journal),postings:Object.freeze(journal?.postings??[])});
   });
 }
 export function activityView(ledger,from,to,{account,category:cat}={}){
@@ -34,8 +35,8 @@ export function activityView(ledger,from,to,{account,category:cat}={}){
 function summarize(ledger,from,to,selected){
   let incoming=0n,outgoing=0n;for(const r of selected){incoming=money(incoming+r.incoming);outgoing=money(outgoing+r.outgoing);}
   const correctionNet=selected.reduce((s,r)=>money(s+(r.correction?r.net:0n)),0n);
-  const correctedIds=new Set(ledger.history().filter(c=>c.event?.kind==='void-payment').map(c=>c.event.target));
-  const physical=selected.filter(r=>!r.correction&&!correctedIds.has(r.id));
+  const correctedIds=new Set(ledger.history().filter(c=>c.kind==='cashbook-correction'||c.event?.kind==='void-payment').map(c=>c.target??c.event.target));
+  const physical=selected.filter(r=>!r.correction&&!r.internalTransfer&&!correctedIds.has(r.id));
   return Object.freeze({from,to,rows:Object.freeze(selected),incoming,outgoing,net:money(incoming-outgoing),correctionNet,
     actualIncoming:physical.reduce((s,r)=>money(s+r.incoming),0n),actualOutgoing:physical.reduce((s,r)=>money(s+r.outgoing),0n)});
 }
@@ -64,7 +65,7 @@ export function activityExplorer(ledger,{date,month:ym,query='',bucket='all',flo
   const accounts=new Map(snapshot.accounts(to.slice(0,7)).map(a=>[a.id,a]));
   const history=new Map(snapshot.history().map(c=>[c.id,c])),promises=new Map(snapshot.promises().map(p=>[p.id,p]));
   const q=query.trim().toLowerCase(),counts={newAccounts:0,principalAndCompound:0,interestAndOther:0,udhaari:0,metadata:0};
-  const corrected=new Set(snapshot.history().filter(c=>c.event?.kind==='void-payment').map(c=>c.event.target));
+  const corrected=new Set(snapshot.history().filter(c=>c.kind==='cashbook-correction'||c.event?.kind==='void-payment').map(c=>c.target??c.event.target));
   const detailed=all.rows.map(r=>{
     const c=history.get(r.id),account=r.account??promises.get(c.promise)?.account??null,a=accounts.get(account),customer=a?.customer??c.customer??(c.kind==='profile'?(c.event.profile?.id??c.event.target):null);
     const group=bucketOf(r),name=profiles.get(customer)?.name??'',label=a?.label??'';

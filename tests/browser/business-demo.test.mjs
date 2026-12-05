@@ -277,3 +277,29 @@ test('Phase 06 integrated navigation modes and repeated Back do not resurrect sc
  await page.locator('#nav-back').click();await page.waitForFunction(()=>window.history.state.kind==='base');assert.equal(await page.locator('[data-master-report]').count(),0);
  await page.goForward();assert.equal(await page.locator('[data-master-report]').count(),0);
 });
+
+test('Phase 07 cashbook preview/correction and profile/mode settings are usable',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);
+ await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ await page.getByRole('button',{name:'Cashbook review',exact:true}).click();
+ await page.getByLabel('Cashbook amount INR').evaluate(n=>{n.value='123.45';});
+ await page.getByLabel('Cashbook note').evaluate(n=>{n.value='Synthetic expense';});
+ await page.getByRole('button',{name:'Preview cashbook entry'}).click();
+ assert.match(await page.locator('[data-cashbook-review]').textContent(),/123.45/);
+ await page.getByRole('button',{name:'Confirm cashbook entry',exact:true}).click();
+ assert.match(await page.locator('[data-cashbook-review]').textContent(),/Synthetic expense/);
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Correct erroneous entry'}).click();assert.match(await page.locator('[data-cashbook-review]').textContent(),/Corrected:/);
+ await page.locator('#settings-toggle').click();await page.getByLabel('Operating mode').selectOption('pro');await page.getByRole('button',{name:'Save presentation'}).click();
+ assert.equal(await page.locator('#cashbook-shortcut').evaluate(n=>n.style.order),'0');
+ await page.getByLabel('Business name').evaluate(n=>{n.value='Synthetic shop';});await page.getByLabel('Own UPI ID').evaluate(n=>{n.value='sample@example';});
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Save business profile'}).click();
+ assert.equal(await page.getByLabel('Business name').inputValue(),'Synthetic shop');
+ assert.equal(await page.getByLabel('Own UPI ID').inputValue(),'sample@example');
+ assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes('sample@example')),false);
+ await page.getByRole('button',{name:'साधने'}).click();
+ await page.getByRole('button',{name:'Documents / QR L1'}).click();
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Configured UPI request preview'}).click();
+ assert.match(await page.locator('#panel').textContent(),/PAYMENT REQUEST — NOT RECEIVED/);
+ assert.match(await page.locator('#panel svg.qr').getAttribute('aria-label'),/^upi:\/\/pay\?pa=sample%40example/);
+ await page.locator('#privacy').click();assert.equal(await page.locator('#settings').textContent(),'');
+});

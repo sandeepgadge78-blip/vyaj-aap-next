@@ -78,6 +78,11 @@ widgets=prefs.widgets;
 function applyPrefs(){
  document.documentElement.dataset.theme=prefs.theme==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):prefs.theme;
  document.documentElement.dataset.density=prefs.density;
+ // Modes prioritize shortcuts only. All financial, audit and security controls remain accessible.
+ const order={simple:['day','month','calculator'],pro:['cashbook','master','annual'],enterprise360:[]}[prefs.mode];
+ const shortcuts=$('activity-shortcuts');
+ if(shortcuts)for(const node of shortcuts.children)node.style.order=String(order.includes(node.id.replace('-shortcut',''))?order.indexOf(node.id.replace('-shortcut','')):order.length);
+
 }
 function storePrefs(next){
  prefs=presentationPreferences(next);widgets=prefs.widgets;applyPrefs();
@@ -445,22 +450,54 @@ function annualPreview(){
 }
 function cashbookPreview(){
  $('panel').querySelector('[data-cashbook-review]')?.remove();
- const n=card('Cashbook journal review',['Ledger reconciliation only — actual bank statement and approved opening balances are pending.']);n.dataset.cashbookReview='true';
+ const n=card('Cashbook journal review',['Recorded journal movements, including internal transfers and corrections. Bank statement and opening balances are not verified.']);n.dataset.cashbookReview='true';
  const from=field(n,'Cashbook from','date',date.slice(0,7)+'-01'),to=field(n,'Cashbook to','date',date),out=el('div');
  function refresh(){out.replaceChildren();const s=b.viewAt(to.value),r=s.report(from.value,to.value);
   out.append(card('Cashbook totals',['Incoming '+rupees(r.liquidIn),'Outgoing '+rupees(r.liquidOut),'Net '+rupees(r.netLiquid),'Income '+rupees(r.income),'Expense '+rupees(r.expense),'Accrual result '+rupees(r.accrualResult),'Trial debit '+rupees(r.trialDebit),'Trial credit '+rupees(r.trialCredit)]));
+  for(const entry of s.cashbookEntries().filter(x=>x.date>=from.value&&x.date<=to.value)){
+   const item=card(entry.classification+' · '+entry.date,[rupees(entry.amount),entry.medium+(entry.classification==='transfer'?' → '+(entry.medium==='cash'?'bank':'cash'):''),entry.note,entry.correctedBy?'Corrected: '+entry.correctedBy:'Recorded']);
+   if(entry.canCorrect&&entry.date===date&&s.revision===b.revision){const rev=b.revision;item.append(button('Correct erroneous entry',async()=>{
+    if(!window.confirm('Confirm entry error only: no funds moved. This creates an audit reversal.'))return;
+    await commit([{...base(newId(),'cashbook-correction'),target:entry.id,reason:'entry-error-no-funds-moved'}],rev);render();cashbookPreview();
+   }));}out.append(item);
+  }
   for(const row of r.rows.filter(x=>x.liquid||x.kind==='income'||x.kind==='expense'||x.kind==='equity'))out.append(card(row.id,['Opening '+rupees(row.opening),'Debit '+rupees(row.debit),'Credit '+rupees(row.credit),'Closing '+rupees(row.closing)]));
  }
- n.append(button('Refresh cashbook',refresh),out,button('Close cashbook',()=>n.remove()));$('panel').append(n);refresh();
+ const edit=card('Record cashbook entry',['Synthetic demo only · expense or internal transfer; no auto-posting or duplicate loan receipt.']);
+ const classification=field(edit,'Classification','','expense',[['expense','Business expense'],['transfer','Internal cash/bank transfer']]);
+ const medium=field(edit,'From account','','cash',[['cash','Cash'],['bank','Bank']]);
+ const amount=field(edit,'Cashbook amount INR','text',''),note=field(edit,'Cashbook note','textarea',''),preview=el('div');
+ note.maxLength=500;
+ edit.append(button('Preview cashbook entry',()=>{
+  preview.replaceChildren();const rev=b.revision,c={...base(newId(),'cashbook-entry'),classification:classification.value,medium:medium.value,amount:parseRupees(amount.value),note:note.value.trim()};
+  const trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([c],rev);
+  const destination=c.classification==='expense'?'expense':c.medium==='cash'?'bank':'cash';
+  const confirm=card('Confirm cashbook entry',[rupees(c.amount),c.medium+' → '+destination,c.note,'Posting date: '+date]);
+  confirm.append(button('Confirm cashbook entry',async()=>{await commit([c],rev);render();cashbookPreview();}));preview.append(confirm);
+ }),preview);
+ n.append(edit,button('Refresh cashbook',refresh),out,button('Close cashbook',()=>n.remove()));$('panel').append(n);refresh();
 }
 function renderSettings(){
  const n=$('settings');n.replaceChildren();n.hidden=privateMode||!settingsOpen;if(n.hidden)return;
  const box=card('Presentation settings',['Only synthetic demo layout is saved on this device. Financial and security policy is unchanged.']);
  const theme=field(box,'Theme','',prefs.theme,[['dark','Dark'],['light','Light'],['system','System']]);
  const density=field(box,'Density','',prefs.density,[['compact','Compact'],['standard','Standard'],['ultra','Ultra']]);
- const status=el('p','');box.append(button('Save presentation',()=>{status.textContent=storePrefs({...prefs,theme:theme.value,density:density.value})?'Saved on this device.':'Applied for this session; storage unavailable.';}),button('Reset presentation',()=>{storePrefs(presentationPreferences());renderSettings();renderDashboard();}),status);
+ const mode=field(box,'Operating mode','',''+prefs.mode,[['simple','Simple'],['pro','Pro'],['enterprise360','Enterprise 360']]);
+ const status=el('p','');box.append(button('Save presentation',()=>{status.textContent=storePrefs({...prefs,theme:theme.value,density:density.value,mode:mode.value})?'Saved on this device.':'Applied for this session; storage unavailable.';}),button('Reset presentation',()=>{storePrefs(presentationPreferences());renderSettings();renderDashboard();}),status);
  box.append(card('Approved security policy',['6-digit PIN · 60-second inactivity · background / screen-off lock · critical action verification · offline unlock','Fingerprint / face, recents privacy, screenshot protection: platform support required.',secureMode?'Encrypted synthetic workspace: tab-local PIN, explicit trusted head and lock / logout. Native identity and key custody remain pending.':'This memory demo is not authenticated. Privacy is concealment, not an actual app lock. PIN setup, logout and native controls require the signed-in shell.']));
- box.append(card('Pending configuration',['Default navigation, business rate, automatic cashbook, business profile/logo, own WhatsApp/UPI and feature manager are not configured here. Existing money rules remain unchanged.']));
+ const current=b.businessProfile(),profileBox=card('Business profile',['Synthetic workspace only. Changes are audit-recorded; secure mode requires critical PIN.']);
+ const name=field(profileBox,'Business name','text',current.name),address=field(profileBox,'Business address','textarea',current.address),phone=field(profileBox,'Own WhatsApp number (country code, digits only)','text',current.selfWaNumber),upi=field(profileBox,'Own UPI ID','text',current.upiId);
+ const logo=field(profileBox,'Business logo (max 12 KB)','file','');logo.accept='image/png,image/jpeg,image/webp';
+ const remove=field(profileBox,'Remove current logo','checkbox','');remove.checked=false;
+ if(current.logo){const img=el('img');img.alt='Business logo';img.width=96;img.src='data:'+current.logo.mime+';base64,'+current.logo.content;profileBox.append(img);}
+ const rev=b.revision;profileBox.append(button('Save business profile',async()=>{
+  const file=logo.files[0];let image=remove.checked?null:current.logo;
+  if(file){if(file.size>MAX_DOCUMENT_BYTES||remove.checked)throw Error('BUSINESS_LOGO');const bytes=new Uint8Array(await file.arrayBuffer());image={name:file.name,mime:file.type,content:btoa(String.fromCharCode(...bytes))};}
+  if(secureMode&&(!secureActive||!shell.tick()))throw Error('SHELL_LOCKED');
+  if(!window.confirm('Save business profile and the specified payment recipient? No payment is initiated.'))return;
+  await commit([{...base(newId(),'business-profile'),profile:{name:name.value.trim(),address:address.value.trim(),selfWaNumber:phone.value.trim(),upiId:upi.value.trim(),logo:image}}],rev);render();
+ }));
+ box.append(profileBox,card('Feature manager',['Mode prioritizes shortcuts; all options remain available. Dashboard widgets can be managed individually. Security and accounting controls cannot be disabled.']),card('Pending configuration',['Default start route, business rate, opening balances, external bank reconciliation and automatic cashbook policy remain pending.']));
  n.append(box);
 }
 function renderGuardian(){
@@ -552,7 +589,8 @@ function render(){
     const from=field(box,'Passbook from','date',account.opened),to=field(box,'Passbook to','date',date);
     box.append(button('Passbook share preview',()=>{const p=passbookDraft(b,selected,account.id,from.value,to.value,part.value);box.append(draftBox('Passbook preview',p.body));}),
      button('Promissory note draft',()=>box.append(draftBox('Promissory note draft',noteDraft(b,selected,account.id,date).body))));
-    if(account.status==='active'){const amount=field(box,'Request amount INR','text',formatPaise(account.due??0n));box.append(button('Payment request QR',()=>{const p=paymentRequest(b,selected,account.id,date,parseRupees(amount.value));box.append(draftBox('Payment request — not received',p.body,p.qr));}));}
+    if(account.status==='active'){const amount=field(box,'Request amount INR','text',formatPaise(account.due??0n));box.append(button('Payment request QR',()=>{const p=paymentRequest(b,selected,account.id,date,parseRupees(amount.value));box.append(draftBox('Payment request — not received',p.body,p.qr));}));
+      const own=b.businessProfile();if(own.upiId)box.append(button('Configured UPI request preview',()=>{if(!window.confirm('Use configured payee '+own.name+' ('+own.upiId+')? No payment will be initiated.'))return;const p=paymentRequest(b,selected,account.id,date,parseRupees(amount.value),{name:own.name,vpa:own.upiId});box.append(draftBox('UPI request — not received',p.body,p.qr));}));}
     $('panel').append(box);
    }));
   }

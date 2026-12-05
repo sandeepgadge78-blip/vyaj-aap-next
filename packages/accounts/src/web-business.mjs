@@ -31,6 +31,8 @@ function checkedArchive(payload,owner,restore){
  return {all,pendingCount,summary:Object.freeze({owner,stream,createdBusinessDate:payload.createdBusinessDate??null,status:payload.status,confirmedEvents:payload.headRevision,pendingEvents:pendingCount})};
 }
 function action(c){
+  if(c.kind==='business-profile')return 'business-settings';
+  if(c.kind==='cashbook-correction')return 'reversal';
   if(c.kind==='convert-account'||c.kind==='settle-account')return 'settlement';
   if(c.kind==='recycle-account'||c.kind==='document-remove')return 'delete';
   if(c.kind==='restore-account'||c.kind==='reopen-account'||c.kind==='document-restore')return 'restore';
@@ -100,6 +102,8 @@ export async function openWebBusiness({name,owner,key,gate,session}){
         const digest=await sha(['business-master-csv-v1',name,owner,anchor,state.data]);guard();
         return Object.freeze({digest,download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return new Blob([state.data],{type:'text/csv;charset=utf-8'});}});
       },
+      businessProfile:a=>read(a,b=>b.businessProfile()),
+      cashbookEntries:a=>read(a,b=>b.cashbookEntries()),
       activityExplorer:(a,filters)=>read(a,b=>activityExplorer(b,filters)),
       documents:(a,customer,filters)=>read(a,b=>b.documents(customer,filters)),
       document:(a,customer,id)=>read(a,b=>b.document(customer,id)),

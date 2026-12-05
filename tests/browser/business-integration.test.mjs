@@ -30,6 +30,7 @@ async function open(f,suffix='a',bytes=f.data.bytes){
    scoped:(anchor,month,asOf,scope)=>service.scopedReport(anchor,month,asOf,scope),annual:(anchor,year,asOf)=>service.annualReport(anchor,year,asOf),
    scopedCsv:async(anchor,month,asOf,scope,approved=true)=>{const p=await service.prepareScopedCsv(anchor,month,asOf,scope);return p.download(approved?await permit('export',p.digest):{}).text()},
    async masterCsv(anchor,month,asOf,approved=true){const plan=await service.prepareMasterCsv(anchor,month,asOf);return plan.download(approved?await permit('export',plan.digest):{}).text();},
+   businessProfile:anchor=>service.businessProfile(anchor),cashbookEntries:anchor=>service.cashbookEntries(anchor),
    activity:(anchor,filters)=>service.activityExplorer(anchor,filters),
    async activityCsv(anchor,filters,approved=true){const plan=await service.prepareActivityCsv(anchor,filters);return plan.download(approved?await permit('export',plan.digest):{}).text();},
    documents:(anchor,customer,filters)=>service.documents(anchor,customer,filters),document:(anchor,customer,id)=>service.document(anchor,customer,id),
@@ -229,4 +230,22 @@ test('scoped and annual anchored reports, PIN-gated scoped CSV',async t=>{
  await assert.rejects(f.call(p,'scopedCsv',r.anchor,'2026-12',date,scope,false),/CRITICAL_DENIED/);
  assert.match(await f.call(p,'scopedCsv',r.anchor,'2026-12',date,scope),/Scoped journal net/);
  await f.call(p,'lock');await assert.rejects(f.call(p,'annual',r.anchor,'2026',date),/SESSION_DENIED|APP_LOCKED/);
+});
+
+test('cashbook and profile encrypted commit, critical approval, and archive round trip',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize');
+ const settings={owner,id:'settings',date,kind:'business-profile',profile:{name:'Synthetic profile',address:'',selfWaNumber:'',upiId:'sample@example',logo:null}};
+ await assert.rejects(f.call(p,'commit',[settings],0n,i.anchor,false),/CRITICAL_DENIED/);
+ const a=await f.call(p,'commit',[settings],0n,i.anchor);
+ const entry={owner,id:'expense',date,kind:'cashbook-entry',classification:'expense',medium:'bank',amount:10001n,note:'synthetic expense'};
+ const b=await f.call(p,'commit',[entry],1n,a.anchor);
+ const reverse={owner,id:'reverse',date,kind:'cashbook-correction',target:'expense',reason:'entry-error-no-funds-moved'};
+ await assert.rejects(f.call(p,'commit',[reverse],2n,b.anchor,false),/CRITICAL_DENIED/);
+ const c=await f.call(p,'commit',[reverse],2n,b.anchor);
+ assert.equal((await f.call(p,'cashbookEntries',c.anchor)).data[0].correctedBy,'reverse');
+ const secret='ab'.repeat(32),file=await f.call(p,'export',secret,c.anchor),q=await open(f,'new',Array(32).fill(5));
+ const restored=await f.call(q,'restore',file,secret);
+ assert.deepEqual((await f.call(q,'businessProfile',restored.anchor)).data,settings.profile);
+ assert.deepEqual((await f.call(q,'cashbookEntries',restored.anchor)).data,(await f.call(p,'cashbookEntries',c.anchor)).data);
+ assert.equal((await f.call(q,'day',restored.anchor)).data.net,0n);
 });

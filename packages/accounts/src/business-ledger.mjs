@@ -31,9 +31,28 @@ function decode(w){
   const [c]=copyFinancialCommands([v]);if(encode(c)!==w)throw new Error('BUSINESS_CANONICAL');return c;
 }
 const common=['owner','id','date','kind'];
+const emptyProfile=Object.freeze({name:'',address:'',selfWaNumber:'',upiId:'',logo:null});
+function businessProfile(p){
+  exact(p,Object.keys(emptyProfile));
+  for(const [k,max] of [['name',40],['address',500],['selfWaNumber',15],['upiId',97]])text(p[k],max);
+  if(p.name&&(!p.name.trim()||/[\p{Cc}\p{Cf}]/u.test(p.name)))throw new Error('BUSINESS_PROFILE_NAME');
+  if(p.selfWaNumber&&!/^[1-9][0-9]{7,14}$/.test(p.selfWaNumber))throw new Error('BUSINESS_PROFILE_PHONE');
+  if(p.upiId&&(!p.name||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9.-]{0,31}$/.test(p.upiId)))throw new Error('BUSINESS_PROFILE_UPI');
+  if(p.logo!==null){exact(p.logo,['name','mime','content']);validateDocument(p.logo.name,p.logo.mime,p.logo.content);}
+  return Object.freeze({...p,logo:p.logo===null?null:Object.freeze({...p.logo})});
+}
+function cashbookPostings(c){
+  if(!['expense','transfer'].includes(c.classification)||!['cash','bank'].includes(c.medium)||money(c.amount)<=0n)throw new Error('CASHBOOK_FIELDS');
+  if(!text(c.note,500).trim())throw new Error('CASHBOOK_NOTE');
+  const destination=c.classification==='expense'?'expense':c.medium==='cash'?'bank':'cash';
+  return [{account:destination,debit:c.amount,credit:0n},{account:c.medium,debit:0n,credit:c.amount}];
+}
 function checked(c,owner){
   if(c.owner!==owner)throw new Error('BUSINESS_OWNER');id(c.id);day(c.date);
   switch(c.kind){
+    case 'business-profile':exact(c,[...common,'profile']);businessProfile(c.profile);break;
+    case 'cashbook-entry':exact(c,[...common,'classification','medium','amount','note']);cashbookPostings(c);break;
+    case 'cashbook-correction':exact(c,[...common,'target','reason']);id(c.target);if(c.reason!=='entry-error-no-funds-moved')throw new Error('CASHBOOK_CORRECTION_REASON');break;
     case 'settle-account':case 'profile':case 'finance':exact(c,[...common,'event']);break;
     case 'open-account':exact(c,[...common,'customer','label','event']);id(c.customer);text(c.label,200);break;
     case 'convert-account':exact(c,[...common,'label','event']);text(c.label,200);break;
@@ -54,7 +73,7 @@ function checked(c,owner){
   return c;
 }
 class Projection{
-  constructor(owner){this.owner=owner;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger(true);this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.contactGenerations=new Map();this.notices=new Map();this.messageMarks=new Map();this.receipts=new Map();this.documents=new Map();this.events=new Map();this.last='';this.locked='';}
+  constructor(owner){this.owner=owner;this.businessProfile=emptyProfile;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger(true);this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.contactGenerations=new Map();this.notices=new Map();this.messageMarks=new Map();this.receipts=new Map();this.documents=new Map();this.events=new Map();this.last='';this.locked='';}
   account(key){const a=this.accounts.get(id(key));if(!a)throw new Error('BUSINESS_ACCOUNT_UNKNOWN');return a;}
   active(key){const a=this.account(key);if(a.status!=='active')throw new Error('BUSINESS_ACCOUNT_INACTIVE');return a;}
   balance(a,ym){
@@ -82,6 +101,15 @@ class Projection{
     if(this.events.has(c.id))throw new Error('BUSINESS_DUPLICATE_LOG');
     if(c.date<this.last)throw new Error('BUSINESS_DATE_ORDER');
     switch(c.kind){
+      case 'business-profile':this.businessProfile=businessProfile(c.profile);break;
+      case 'cashbook-entry':{
+        this.finance.commit([{id:c.id,date:c.date,kind:'manual',entry:{id:c.id,date:c.date,postings:cashbookPostings(c)}}],this.finance.revision);break;
+      }
+      case 'cashbook-correction':{
+        const target=this.events.get(c.target),previous=target&&decode(target);
+        if(previous?.kind!=='cashbook-entry'||previous.date!==c.date||[...this.events.keys()].at(-1)!==c.target)throw new Error('CASHBOOK_CORRECTION_DEPENDENCY');
+        this.finance.commit([{id:c.id,date:c.date,kind:'reverse-manual',target:c.target}],this.finance.revision);break;
+      }
       case 'profile':
         if(c.event.owner!==this.owner)throw new Error('BUSINESS_OWNER');
         this.directory.commit([c.event],this.directory.revision);
@@ -124,6 +152,7 @@ class Projection{
       case 'finance':{
         const e=c.event;
         if(e.kind==='open-loan'||e.kind==='convert-udhaari'||e.kind==='settle-posted'||(e.kind==='udhaari'&&e.command?.kind==='open'))throw new Error('BUSINESS_ACCOUNT_LINK_REQUIRED');
+        if(e.kind==='reverse-manual'&&this.events.has(e.target)&&decode(this.events.get(e.target)).kind==='cashbook-entry')throw new Error('CASHBOOK_CORRECTION_REQUIRED');
         if(e.kind==='void-payment'&&[...this.events.keys()].at(-1)!==e.target)throw new Error('BUSINESS_VOID_DEPENDENCY');
         if(['terms','assess','collect','void-payment'].includes(e.kind)){if(this.active(e.loan).type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');}
         if(e.kind==='udhaari'){if(this.active(e.command.account).type!=='udhaari')throw new Error('BUSINESS_ACCOUNT_TYPE');}
@@ -292,6 +321,11 @@ export class BusinessLedger{
   messageHistory(){return Object.freeze(this.history().filter(c=>c.kind==='message-mark').map(c=>Object.freeze({id:c.id,date:c.date,type:c.messageType,target:c.target,generation:c.generation,contactGeneration:c.contactGeneration,status:c.status})));}
   messageDrafts(){
     return Object.freeze([...this.#p.promises.keys()].map(k=>this.#p.draft('promise',k)).concat([...this.#p.receipts.keys()].map(k=>this.#p.draft('receipt',k))).filter(Boolean));
+  }
+  businessProfile(){return this.#p.businessProfile;}
+  cashbookEntries(){
+    const history=this.history(),corrected=new Map(history.filter(c=>c.kind==='cashbook-correction').map(c=>[c.target,c.id]));
+    return Object.freeze(history.filter(c=>c.kind==='cashbook-entry').map(c=>Object.freeze({...c,correctedBy:corrected.get(c.id)??null,canCorrect:history.at(-1)?.id===c.id&&c.date.slice(0,7)>this.#p.locked})));
   }
   entries(){return this.#p.finance.entries();}
   report(from,to){return this.#p.finance.report(from,to);}
