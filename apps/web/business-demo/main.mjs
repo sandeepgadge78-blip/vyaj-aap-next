@@ -2,7 +2,8 @@ import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} f
 import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
 import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
-import {parseRate} from './dist/finance/core.js';
+import {receiptDocument,paymentRequest,noteDraft,passbookDraft,interestEstimate,emiEstimate,MAX_DOCUMENT_BYTES} from './packages/accounts/src/document-workflows.mjs';
+import {parseRupees,parseRate} from './dist/finance/core.js';
 const owner='demo',date='2026-12-05',b=new BusinessLedger(owner);
 const base=(id,kind)=>({owner,id,date,kind});
 const profile=(id,target,name,role='customer')=>({...base(id,'profile'),event:{owner,id,date,kind:'create',profile:{id:target,role,name,mobile:target==='C1'?'0000000001':target==='C2'?'0000000002':'',jobType:'govt',companyDept:'नमुना विभाग',retirementDate:'',note:'प्रात्यक्षिक',guarantorText:'',extraGuarantorsText:''}}});
@@ -108,6 +109,61 @@ function renderNotice(){
  const test=card('Notification Test',[]);test.append(button('Private test preview',()=>{const x=privateTestNotice();test.append(el('p',x.title+' · '+x.body));}));
  $('notice-content').append(reminders,history,drafts,messageHistory,closing,test);
 }
+function field(parent,caption,type,value,options){
+ const label=el('label',caption),n=el(options?'select':'input');if(options){for(const [key,title] of options){const o=el('option',title);o.value=key;n.append(o);}}else n.type=type;
+ n.value=value;label.append(n);parent.append(label);return n;
+}
+function qrGraphic(q){
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),full=q.size+8;
+ svg.setAttribute('viewBox','0 0 '+full+' '+full);svg.setAttribute('class','qr');svg.setAttribute('role','img');svg.setAttribute('aria-label',q.value);
+ const bg=document.createElementNS(ns,'rect');bg.setAttribute('width',full);bg.setAttribute('height',full);bg.setAttribute('fill','white');svg.append(bg);
+ const path=document.createElementNS(ns,'path');let d='';for(let y=0;y<q.size;y++)for(let x=0;x<q.size;x++)if(q.grid[y][x])d+='M'+(x+4)+' '+(y+4)+'h1v1h-1z';
+ path.setAttribute('d',d);path.setAttribute('fill','black');svg.append(path);return svg;
+}
+function draftBox(title,body,qr){
+ const n=card(title,[]),pre=el('pre',body);n.append(pre);if(qr)n.append(qrGraphic(qr));
+ n.append(button('Manual share text',()=>{const t=el('textarea');t.readOnly=true;t.value=body;t.setAttribute('aria-label','Manual share text');n.append(t);t.select();}),
+ button('Print preview',()=>{document.body.classList.add('print-draft');n.classList.add('print-target');try{window.print();}finally{n.classList.remove('print-target');document.body.classList.remove('print-draft');}}),
+ button('Close preview',()=>n.remove()));return n;
+}
+function documentTools(v){
+ const customer=v.profile.id,n=card('Documents — synthetic only',['फक्त नमुना फोटो: JPEG / PNG / WebP, कमाल 12 KB. प्रत्यक्ष ग्राहक कागदपत्रे वापरू नका.']);
+ const name=field(n,'Document name','text','');name.maxLength=120;
+ const file=field(n,'Sample image','file','');file.accept='image/jpeg,image/png,image/webp';
+ const upload=button('Upload sample document',()=>{});upload.addEventListener('click',async()=>{
+  const selectedFile=file.files?.[0],docName=name.value,rev=b.revision;
+  if(!selectedFile||selectedFile.size>MAX_DOCUMENT_BYTES){$('message').textContent='Sample image required, max 12 KB';return;}
+  upload.disabled=true;
+  try{
+   const bytes=new Uint8Array(await selectedFile.arrayBuffer());
+   if(privateMode||selected!==customer||!n.isConnected||b.revision!==rev)return;
+   const id='demo-'+(++sequence),content=btoa(String.fromCharCode(...bytes));
+   b.commit([{...base(id,'document-add'),customer,document:id,name:docName,mime:selectedFile.type,content}],rev);render();
+  }catch(e){if(n.isConnected&&!privateMode)$('message').textContent='Document rejected: '+e.message;}finally{upload.disabled=false;}
+ });n.append(upload);
+ for(const d of b.documents(customer)){
+  const item=card(d.name,[d.mime+' · '+d.bytes+' bytes']);
+  item.append(button('View '+d.name,()=>{const doc=b.document(customer,d.id),img=el('img');img.className='doc-image';img.alt=doc.name;img.src='data:'+doc.mime+';base64,'+doc.content;item.append(img);}),
+   button('Remove '+d.name,()=>{const rev=b.revision;item.append(button('Confirm remove '+d.name,()=>{b.commit([{...base('demo-'+(++sequence),'document-remove'),customer,document:d.id}],rev);render();}));}));n.append(item);
+ }
+ for(const d of b.documents(customer,{removed:true}))n.append(button('Restore '+d.name,()=>{b.commit([{...base('demo-'+(++sequence),'document-restore'),customer,document:d.id}],b.revision);render();}));
+ return n;
+}
+function calculatorTools(){
+ const n=card('Calculator — फक्त अंदाज',['व्यवहार नोंदवला जात नाही. मासिक partial-day नियम 30-day estimate; annual Actual/365.']);
+ const p=field(n,'Principal INR','text','50000'),r=field(n,'Rate %','text','2'),period=field(n,'Rate period','', 'monthly',[['monthly','Monthly'],['daily','Daily'],['yearly','Yearly']]),
+ method=field(n,'Interest method','','simple',[['simple','Simple'],['compound','Monthly compound']]),mode=field(n,'Duration mode','','duration',[['duration','Months / days'],['dates','Dates']]),
+ count=field(n,'Duration count','number','1'),unit=field(n,'Duration unit','','months',[['months','Months'],['days','Days']]),
+ start=field(n,'Start date','date',date),end=field(n,'End date','date','2027-01-05'),months=field(n,'EMI months','number','12'),
+ emiMethod=field(n,'EMI method','','reducing',[['reducing','Reducing'],['flat','Flat']]),out=el('div');
+ function result(title,body){out.replaceChildren(draftBox(title,body));}
+ n.append(button('Calculate interest estimate',()=>{out.replaceChildren();const v=interestEstimate({principal:p.value,rate:r.value,period:period.value,method:method.value,mode:mode.value,count:count.value,unit:unit.value,start:start.value,end:end.value});
+  result('Interest estimate',['Estimate only — no posting','Days '+v.days,'Policy '+v.policy,'Interest '+rupees(v.interest),'Total '+rupees(v.total),'Daily average '+rupees(v.perDay)].join('\n'));}),
+ button('Compare EMI methods',()=>{out.replaceChildren();if(period.value!=='monthly')throw new Error('EMI requires monthly rate');const a=emiEstimate({principal:p.value,rate:r.value,months:months.value,method:emiMethod.value}),other=emiMethod.value==='flat'?'reducing':'flat',z=emiEstimate({principal:p.value,rate:r.value,months:months.value,method:other});
+  result('EMI estimate — comparison',[emiMethod.value+' EMI '+rupees(a.nominal),'Interest '+rupees(a.totalInterest),'Total '+rupees(a.totalPayable),other+' EMI '+rupees(z.nominal),'Interest '+rupees(z.totalInterest),'Total '+rupees(z.totalPayable),'Month | Payment | Principal | Interest | Balance',...a.schedule.map(x=>[x.month,rupees(x.payment),rupees(x.principal),rupees(x.interest),rupees(x.balance)].join(' | '))].join('\n'));}),out);
+ for(const input of [p,r,period,method,mode,count,unit,start,end,months,emiMethod])input.addEventListener('change',()=>out.replaceChildren());
+ return n;
+}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
  renderDashboard();renderNotice();$('customer-toolbar').hidden=privateMode;
@@ -146,6 +202,7 @@ function render(){
   const contact=card(v.profile.name,['विभाग: '+v.profile.companyDept,'टीप: '+v.profile.note,'नमुना संपर्क: '+(v.profile.mobile||'नाही')]);
   const label=el('label','नमुना मोबाइल क्रमांक'),input=el('input');input.type='tel';input.maxLength=32;input.value=v.profile.mobile;label.append(input);
   const rev=b.revision,fields=Object.fromEntries(Object.entries(v.profile).filter(([k])=>!['id','role'].includes(k)));
+  contact.append(button('Call preview',()=>contact.append(card('Call — manual only',[v.profile.mobile||'No phone', 'Demo: no call placed']))));
   contact.append(label,button('नमुना संपर्क जतन करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'profile'),event:{owner,id,date,kind:'edit',target:v.profile.id,fields:{...fields,mobile:input.value}}}],rev);render();}));
   $('panel').append(contact);
   for(const p of v.promises){const n=card('वायदा '+p.dueDate,[p.status,p.note]);const a=el('div',undefined,'actions');
@@ -157,12 +214,25 @@ function render(){
  }
  if(tab==='tools'){
   const n=card('Read-only हिशोबाचे साधने',[]),a=el('div',undefined,'actions');a.append(button('दिवसाच्या नोंदी',()=>showRows('दिवस — '+date,dayView(b,date).rows)),button('महिना नोंदी',()=>showRows('महिना — '+ym,monthNotes(b,ym).rows)));
-  for(const account of v.accounts)a.append(button('Passbook '+account.id,()=>showRows(account.label,passbook(b,account.id,'2026-12-01','2199-12-31').rows)));
-  if(selected==='C1')a.append(button('Receipt preview',()=>{const r=receiptPreview(b,'pay1');$('panel').append(card('Receipt '+r.transactionId,[r.date,rupees(r.received),r.medium,r.status]));}));
+  for(const account of v.accounts){
+   a.append(button('Passbook '+account.id,()=>showRows(account.label,passbook(b,account.id,'1900-01-01','2199-12-31').rows)));
+   if(account.status!=='recycled')a.append(button('Documents / QR '+account.id,()=>{
+    const box=card('Account documents '+account.id,[]);
+    const part=field(box,'Passbook part','','all',[['all','All'],['principal','Principal'],['interest','Interest'],['wallet','Wallet']]);
+    const from=field(box,'Passbook from','date',account.opened),to=field(box,'Passbook to','date',date);
+    box.append(button('Passbook share preview',()=>{const p=passbookDraft(b,selected,account.id,from.value,to.value,part.value);box.append(draftBox('Passbook preview',p.body));}),
+     button('Promissory note draft',()=>box.append(draftBox('Promissory note draft',noteDraft(b,selected,account.id,date).body))));
+    if(account.status==='active'){const amount=field(box,'Request amount INR','text',formatPaise(account.due??0n));box.append(button('Payment request QR',()=>{const p=paymentRequest(b,selected,account.id,date,parseRupees(amount.value));box.append(draftBox('Payment request — not received',p.body,p.qr));}));}
+    $('panel').append(box);
+   }));
+  }
+  const ids=new Set(v.accounts.map(x=>x.id));
+  const receiptIds=b.history().filter(c=>c.kind==='settle-account'&&c.event.received>0n||c.kind==='finance'&&(c.event.kind==='collect'&&c.event.command.kind==='payment'||c.event.kind==='udhaari'&&c.event.command.kind==='repay')).filter(c=>ids.has(c.event.loan??c.event.command?.account));
+  receiptIds.forEach((c,i)=>a.append(button(i?'Receipt preview '+c.id:'Receipt preview',()=>{const r=receiptDocument(b,selected,c.id);$('panel').append(draftBox('Receipt '+r.transactionId,r.body,r.qr));})));
   if(selected==='C1')a.append(button('Correction review',()=>{const r=receiptCorrectionPreview(b,'pay1'),rev=b.revision,n=card('Correction review',[rupees(r.receipt.received),'नंतरच्या खाते नोंदी: '+r.laterAccountEvents.length,r.canCommit?'फक्त पैसे आले नसल्यास दुरुस्ती':'दुरुस्ती बंद: '+r.reason]);
    if(r.canCommit)n.append(button('नमुना चुकीची Receipt उलट करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'finance'),event:{id,date,kind:'void-payment',loan:r.receipt.account,target:r.receipt.transactionId,reason:r.allowedReason}}],rev);render();}));
    $('panel').append(n);}));
-  n.append(a);$('panel').append(n);
+  n.append(a);$('panel').append(n,documentTools(v),calculatorTools());
  }
 }
 $('query').addEventListener('input',customerList);

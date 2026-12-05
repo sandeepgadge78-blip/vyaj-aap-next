@@ -99,3 +99,24 @@ test('reminder centre marks due slots, previews drafts, resets manual status and
  await page.locator('#privacy').click();assert.equal(await n.textContent(),'');assert.equal(await page.locator('#panel input[type=tel]').count(),0);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);assert.deepEqual(errors,[]);
 });
+
+test('document and calculator workflow, receipt/request separation, no posting and privacy cleanup',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});const before=await page.locator('#summary').textContent();
+ await page.getByRole('button',{name:'साधने'}).click();
+ await page.getByRole('button',{name:'Receipt preview',exact:true}).click();assert.match(await page.locator('svg.qr').first().getAttribute('aria-label'),/RECEIPT REFERENCE/);
+ await page.getByRole('button',{name:'Documents / QR L1'}).click();await page.getByRole('button',{name:'Payment request QR'}).click();
+ assert.match(await page.locator('svg.qr').last().getAttribute('aria-label'),/DEMO REQUEST/);
+ await page.getByRole('button',{name:'Promissory note draft'}).click();assert.match(await page.locator('#panel').textContent(),/UNSIGNED DEMO/);
+ await page.getByRole('button',{name:'Calculate interest estimate'}).click();assert.match(await page.locator('#panel').textContent(),/Interest ₹1000.00/);
+ await page.getByRole('button',{name:'Compare EMI methods'}).click();assert.match(await page.locator('#panel').textContent(),/EMI estimate — comparison/);
+ await page.getByLabel('Document name').fill('test sample');
+ await page.getByLabel('Sample image').setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP3sAAAAASUVORK5CYII=','base64')});
+ await page.getByRole('button',{name:'Upload sample document'}).click();await page.getByRole('button',{name:'View test sample'}).click();
+ assert.equal(await page.locator('img.doc-image').count(),1);
+ await page.getByRole('button',{name:'Remove test sample',exact:true}).click();await page.getByRole('button',{name:'Confirm remove test sample'}).click();
+ await page.getByRole('button',{name:'Restore test sample'}).click();await page.getByRole('button',{name:'View test sample'}).waitFor();
+ assert.equal(await page.locator('#summary').textContent(),before);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+ await page.locator('#privacy').click();assert.equal(await page.locator('svg.qr,img.doc-image').count(),0);assert(! (await page.locator('#panel').textContent()).includes('test sample'));assert.deepEqual(errors,[]);
+});

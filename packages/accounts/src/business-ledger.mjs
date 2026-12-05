@@ -1,4 +1,5 @@
 // एकच append-only stream: ग्राहक व आर्थिक खाते जोडणे अर्धवट होऊ शकत नाही.
+import {validateDocument} from './document-workflows.mjs';
 import {clock,scheduleSlots,noticeKey,messageKey} from './notification-policy.mjs';
 import {CustomerDirectory} from '../../../dist/customers/directory.js';
 import {UnifiedLedger} from '../../../dist/finance/unified.js';
@@ -39,6 +40,8 @@ function checked(c,owner){
     case 'rename-account':exact(c,[...common,'account','label']);id(c.account);text(c.label,200);break;
     case 'close-account':case 'reopen-account':case 'recycle-account':case 'restore-account':exact(c,[...common,'account']);id(c.account);break;
     case 'link-guarantor':case 'unlink-guarantor':exact(c,[...common,'account','guarantor']);id(c.account);id(c.guarantor);break;
+    case 'document-add':exact(c,[...common,'customer','document','name','mime','content']);id(c.customer);id(c.document);validateDocument(c.name,c.mime,c.content);break;
+    case 'document-remove':case 'document-restore':exact(c,[...common,'customer','document']);id(c.customer);id(c.document);break;
     case 'promise-create':case 'promise-edit':exact(c,[...common,'promise','account','dueDate','note']);id(c.promise);id(c.account);day(c.dueDate);text(c.note,4000);break;
     case 'notice-mark':exact(c,[...common,'promise','generation','slotDate','slotTime','time','status']);id(c.promise);id(c.generation);day(c.slotDate);clock(c.slotTime);clock(c.time);
       if(!['acknowledged','dismissed'].includes(c.status))throw new Error('NOTICE_STATUS');break;
@@ -51,7 +54,7 @@ function checked(c,owner){
   return c;
 }
 class Projection{
-  constructor(owner){this.owner=owner;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger(true);this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.contactGenerations=new Map();this.notices=new Map();this.messageMarks=new Map();this.receipts=new Map();this.events=new Map();this.last='';this.locked='';}
+  constructor(owner){this.owner=owner;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger(true);this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.contactGenerations=new Map();this.notices=new Map();this.messageMarks=new Map();this.receipts=new Map();this.documents=new Map();this.events=new Map();this.last='';this.locked='';}
   account(key){const a=this.accounts.get(id(key));if(!a)throw new Error('BUSINESS_ACCOUNT_UNKNOWN');return a;}
   active(key){const a=this.account(key);if(a.status!=='active')throw new Error('BUSINESS_ACCOUNT_INACTIVE');return a;}
   balance(a,ym){
@@ -156,6 +159,15 @@ class Projection{
         if(c.kind==='link-guarantor'){if(set.has(c.guarantor))throw new Error('BUSINESS_GUARANTOR_EXISTS');set.add(c.guarantor);}
         else if(!set.delete(c.guarantor))throw new Error('BUSINESS_GUARANTOR_UNKNOWN');
         this.guarantees.set(c.account,set);break;
+      }
+      case 'document-add':{
+        if(this.directory.get(c.customer)?.role!=='customer'||this.documents.has(c.document))throw new Error('DOCUMENT_OWNER_OR_ID');
+        this.documents.set(c.document,Object.freeze({id:c.document,customer:c.customer,name:c.name,mime:c.mime,content:c.content,date:c.date,removed:false}));break;
+      }
+      case 'document-remove':case 'document-restore':{
+        const d=this.documents.get(c.document);const remove=c.kind==='document-remove';
+        if(!d||d.customer!==c.customer||d.removed===remove)throw new Error('DOCUMENT_STATE');
+        this.documents.set(d.id,Object.freeze({...d,removed:remove}));break;
       }
       case 'promise-create':case 'promise-edit':{
         this.active(c.account);const previous=this.promises.get(c.promise);
@@ -268,6 +280,13 @@ export class BusinessLedger{
   collection(key,ym){
     month(ym);const a=this.#p.account(key);if(a.type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');
     return this.#p.finance.collection(key,ym);
+  }
+  documents(customer,{removed=false}={}){
+    if(this.#p.directory.get(customer)?.role!=='customer'||typeof removed!=='boolean')throw new Error('DOCUMENT_CUSTOMER');
+    return Object.freeze([...this.#p.documents.values()].filter(d=>d.customer===customer&&d.removed===removed).map(({content,...d})=>Object.freeze({...d,bytes:validateDocument(d.name,d.mime,content)})));
+  }
+  document(customer,key){
+    const d=this.#p.documents.get(id(key));if(!d||d.customer!==customer||d.removed)throw new Error('DOCUMENT_STATE');return d;
   }
   noticeHistory(){return Object.freeze([...this.#p.notices.values()]);}
   messageHistory(){return Object.freeze(this.history().filter(c=>c.kind==='message-mark').map(c=>Object.freeze({id:c.id,date:c.date,type:c.messageType,target:c.target,generation:c.generation,contactGeneration:c.contactGeneration,status:c.status})));}

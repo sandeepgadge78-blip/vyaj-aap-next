@@ -1,3 +1,4 @@
+import {receiptDocument,paymentRequest,noteDraft,passbookDraft} from './document-workflows.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary} from './notifications.mjs';
 import {dashboardView} from './dashboard.mjs';
 import {BusinessLedger} from './business-ledger.mjs';
@@ -14,8 +15,8 @@ import {inspectRecoveryCheckpoint} from '../../data/src/recovery-validation.mjs'
 const stream='business-integrated-v1';
 function action(c){
   if(c.kind==='convert-account'||c.kind==='settle-account')return 'settlement';
-  if(c.kind==='recycle-account')return 'delete';
-  if(c.kind==='restore-account'||c.kind==='reopen-account')return 'restore';
+  if(c.kind==='recycle-account'||c.kind==='document-remove')return 'delete';
+  if(c.kind==='restore-account'||c.kind==='reopen-account'||c.kind==='document-restore')return 'restore';
   if(c.kind==='close-account'||c.kind==='finance'&&c.event?.kind==='lock')return 'month-close';
   if(c.kind==='finance'&&['reverse-manual','void-payment'].includes(c.event?.kind))return 'reversal';
   return null;
@@ -49,6 +50,12 @@ export async function openWebBusiness({name,owner,key,gate,session}){
           return service.commit(commands,revision,anchor);
         }});
       },
+      documents:(a,customer,filters)=>read(a,b=>b.documents(customer,filters)),
+      document:(a,customer,id)=>read(a,b=>b.document(customer,id)),
+      receiptDocument:(a,customer,id)=>read(a,b=>receiptDocument(b,customer,id)),
+      paymentRequest:(a,customer,id,date,amount)=>read(a,b=>paymentRequest(b,customer,id,date,amount)),
+      noteDraft:(a,customer,id,date)=>read(a,b=>noteDraft(b,customer,id,date)),
+      passbookDraft:(a,customer,id,from,to,part)=>read(a,b=>passbookDraft(b,customer,id,from,to,part)),
       notificationCentre:(a,filters)=>read(a,b=>notificationCentre(b,filters)),
       messageQueue:(a,filters)=>read(a,b=>messageQueue(b,filters)),
       dailyClosing:(a,date)=>read(a,b=>dailyClosingSummary(b,date)),

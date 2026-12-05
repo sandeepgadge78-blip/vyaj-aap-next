@@ -21,6 +21,7 @@ async function open(f,suffix='a',bytes=f.data.bytes){
    initialize:()=>service.initialize(),inspect:()=>service.inspectRecovery(),lock:()=>gate.lock(),close:()=>service.close(),
    async commit(events,rev,anchor,approved=true){const copy=events.map(e=>((e.kind==='open-account'&&e.event.kind==='open-loan')||e.kind==='convert-account')?{...e,event:{...e.event,terms:{...e.event.terms,rate:parseRate('10')}}}:e);
     plan=await service.prepareCommit(copy,rev,anchor);return plan.commit(plan.action&&approved?await permit(plan.action,plan.digest):{});},
+   documents:(anchor,customer,filters)=>service.documents(anchor,customer,filters),document:(anchor,customer,id)=>service.document(anchor,customer,id),
    customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
    correction:(anchor,id)=>service.correctionPreview(anchor,id),
    settlement:(anchor,id)=>service.settlement(anchor,id,"2026-12-05"),receipt:(anchor,id)=>service.receipt(anchor,id),
@@ -147,4 +148,24 @@ test('encrypted reminder and manual message history persist through restore with
  assert.deepEqual((await f.call(q,'messages',restored.anchor,{status:'all'})).data,(await f.call(p,'messages',b.anchor,{status:'all'})).data);
  assert.equal((await f.call(q,'dailyClosing',restored.anchor,date)).data.automaticSend,false);
  await f.call(q,'lock');await assert.rejects(f.call(q,'messages',restored.anchor,{status:'all'}),/SESSION_DENIED/);
+});
+
+test('encrypted document append, PIN for remove/restore, locked and cross-customer scope, portable replay',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize');
+ const content='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP3sAAAAASUVORK5CYII=';
+ const doc={owner,id:'doc',date,kind:'document-add',customer:'c',document:'doc',name:'synthetic-photo',mime:'image/png',content};
+ const r=await f.call(p,'commit',[profile,loan,doc],0n,i.anchor);
+ assert.equal((await f.call(p,'documents',r.anchor,'c')).data[0].name,doc.name);
+ await assert.rejects(f.call(p,'document',r.anchor,'x','doc'),/DOCUMENT_STATE/);
+ const rem={owner,id:'rem',date,kind:'document-remove',customer:'c',document:'doc'};
+ await assert.rejects(f.call(p,'commit',[rem],3n,r.anchor,false),/CRITICAL_DENIED/);
+ const rr=await f.call(p,'commit',[rem],3n,r.anchor);
+ assert.equal((await f.call(p,'documents',rr.anchor,'c',{removed:true})).data.length,1);
+ const secret='ab'.repeat(32),bytes=await f.call(p,'export',secret,rr.anchor),q=await open(f,'docs',Array(32).fill(9)),restored=await f.call(q,'restore',bytes,secret);
+ assert.equal((await f.call(q,'documents',restored.anchor,'c',{removed:true})).data.length,1);
+ const restore={owner,id:'restore',date,kind:'document-restore',customer:'c',document:'doc'};
+ await assert.rejects(f.call(q,'commit',[restore],4n,restored.anchor,false),/CRITICAL_DENIED/);
+ const done=await f.call(q,'commit',[restore],4n,restored.anchor);
+ assert.equal((await f.call(q,'document',done.anchor,'c','doc')).data.content,content);
+ await f.call(q,'lock');await assert.rejects(f.call(q,'document',done.anchor,'c','doc'),/SESSION_DENIED/);
 });
