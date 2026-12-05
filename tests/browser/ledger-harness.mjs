@@ -18,7 +18,7 @@ before(async()=>{
       res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><title>Recovery test</title><input type="file">');
       return;
     }
-    if(!/^\/(?:dist\/finance|packages\/(?:data|security|backup)\/src)\/[a-z-]+\.m?js$/.test(path)&&
+    if(!/^\/(?:dist\/(?:finance|customers)|packages\/(?:data|security|backup|customers)\/src)\/[a-z-]+\.m?js$/.test(path)&&
        path!=='/tests/browser/web-recovery-fixture.mjs'){res.writeHead(404).end();return;}
     try{
       const src=await readFile(fileURLToPath(new URL(path.slice(1),root)));
