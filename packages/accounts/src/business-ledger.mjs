@@ -32,7 +32,7 @@ const common=['owner','id','date','kind'];
 function checked(c,owner){
   if(c.owner!==owner)throw new Error('BUSINESS_OWNER');id(c.id);day(c.date);
   switch(c.kind){
-    case 'profile':case 'finance':exact(c,[...common,'event']);break;
+    case 'settle-account':case 'profile':case 'finance':exact(c,[...common,'event']);break;
     case 'open-account':exact(c,[...common,'customer','label','event']);id(c.customer);text(c.label,200);break;
     case 'convert-account':exact(c,[...common,'label','event']);text(c.label,200);break;
     case 'rename-account':exact(c,[...common,'account','label']);id(c.account);text(c.label,200);break;
@@ -84,10 +84,19 @@ class Projection{
         this.accounts.set(key,Object.freeze({id:key,customer:a.customer,label:c.label,type:'loan',status:'active',opened:c.date,original:e.amount,convertedFrom:a.id}));
         break;
       }
+      case 'settle-account':{
+        const e=c.event;if(e.kind!=='settle-posted')throw new Error('BUSINESS_SETTLEMENT_KIND');
+        const a=this.active(e.loan);if(a.type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');
+        if([...this.promises.values()].some(p=>p.account===a.id&&p.status==='pending'))throw new Error('BUSINESS_PENDING_PROMISE');
+        this.finance.commit([e],this.finance.revision);
+        const b=this.balance(a,c.date.slice(0,7));if(b.principal!==0n||b.due!==0n||b.wallet!==0n)throw new Error('BUSINESS_NONZERO');
+        this.accounts.set(a.id,Object.freeze({...a,status:'closed',settlementId:c.id,settledOn:c.date}));break;
+      }
       case 'finance':{
         const e=c.event;
-        if(e.kind==='open-loan'||e.kind==='convert-udhaari'||(e.kind==='udhaari'&&e.command?.kind==='open'))throw new Error('BUSINESS_ACCOUNT_LINK_REQUIRED');
-        if(['terms','assess','collect'].includes(e.kind)){if(this.active(e.loan).type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');}
+        if(e.kind==='open-loan'||e.kind==='convert-udhaari'||e.kind==='settle-posted'||(e.kind==='udhaari'&&e.command?.kind==='open'))throw new Error('BUSINESS_ACCOUNT_LINK_REQUIRED');
+        if(e.kind==='void-payment'&&[...this.events.keys()].at(-1)!==e.target)throw new Error('BUSINESS_VOID_DEPENDENCY');
+        if(['terms','assess','collect','void-payment'].includes(e.kind)){if(this.active(e.loan).type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');}
         if(e.kind==='udhaari'){if(this.active(e.command.account).type!=='udhaari')throw new Error('BUSINESS_ACCOUNT_TYPE');}
         this.finance.commit([e],this.finance.revision);
         if(e.kind==='lock')this.locked=e.through;
@@ -100,7 +109,7 @@ class Projection{
       case 'close-account':case 'reopen-account':case 'recycle-account':case 'restore-account':{
         const a=this.account(c.account);if(c.date.slice(0,7)<=this.locked)throw new Error('MONTH_LOCKED');
         const transitions={'close-account':['active','closed'],'reopen-account':['closed','active'],'recycle-account':['closed','recycled'],'restore-account':['recycled','closed']};
-        const [from,to]=transitions[c.kind];if(a.status!==from)throw new Error('BUSINESS_STATUS');
+        const [from,to]=transitions[c.kind];if(c.kind==='reopen-account'&&a.settlementId)throw new Error('SETTLED_REOPEN_POLICY');if(a.status!==from)throw new Error('BUSINESS_STATUS');
         if(c.kind==='close-account'||c.kind==='recycle-account'){
           const b=this.balance(a,c.date.slice(0,7));
           if(b.principal!==0n||b.due!==0n||b.wallet!==0n)throw new Error('BUSINESS_NONZERO');
@@ -196,6 +205,12 @@ export class BusinessLedger{
     if(asOf!==undefined)day(asOf);if(['overdue','today','upcoming'].includes(status)&&asOf===undefined)throw new Error('BUSINESS_DATE');
     return Object.freeze([...this.#p.promises.values()].filter(p=>status==='all'||p.status===status||
       (p.status==='pending'&&((status==='overdue'&&p.dueDate<asOf)||(status==='today'&&p.dueDate===asOf)||(status==='upcoming'&&p.dueDate>asOf)))).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.id.localeCompare(b.id)));
+  }
+  settlement(key,date){
+    const a=this.#p.active(key);if(a.type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');
+    day(date);if(date<this.#p.last)throw new Error('QUOTE_DATE_ORDER');
+    const q=this.#p.finance.settlement(key,date),pending=[...this.#p.promises.values()].some(p=>p.account===key&&p.status==='pending');
+    return Object.freeze({...q,canSettle:q.canSettle&&!pending,reason:pending?'BUSINESS_PENDING_PROMISE':q.reason});
   }
   entries(){return this.#p.finance.entries();}
   report(from,to){return this.#p.finance.report(from,to);}

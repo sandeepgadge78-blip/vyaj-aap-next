@@ -137,3 +137,53 @@ test('correction review preserves exact original receipt, shows later account ev
  assert.equal(r.originalPostings.reduce((s,p)=>s+p.debit-p.credit,0n),0n);assert.deepEqual(b.snapshot(),log);
  assert.throws(()=>receiptCorrectionPreview(b,'a'),/RECEIPT_NOT_PAYMENT/);
 });
+const voidReceipt=(id,target='p',loan='l1',d=date)=>finance(id,'void-payment',{loan,target,reason:'entry-error-no-funds-received'},d);
+const settle=(id,received,walletApplied=0n,medium='cash',loan='l1',d=date)=>({...base(id,'settle-account',d),event:{id,date:d,kind:'settle-posted',loan,received,walletApplied,medium}});
+test('same-day latest receipt void reverses principal, interest, advance and bank exactly without deleting receipt',()=>{
+ const b=seed();commit(b,finance('a','assess',{loan:'l1'}));
+ const before=b.account('l1','2026-12'),net=b.report(date,date).netLiquid;
+ commit(b,payment('p',15000n,5000n,[{month:'2026-12',amount:7000n}],'2027-01',3000n));
+ assert.equal(receiptCorrectionPreview(b,'p').canCommit,true);
+ commit(b,voidReceipt('v'));assert.deepEqual(b.account('l1','2026-12'),before);assert.equal(b.account('l1','2027-01').month.principal,6500000n);
+ assert.equal(b.report(date,date).netLiquid,net);
+ assert.equal(receiptPreview(b,'p').status,'voided');assert.equal(receiptPreview(b,'p').voidedBy,'v');
+ assert.equal(receiptCorrectionPreview(b,'p').canCommit,false);
+ const view=dayView(b,date);assert.equal(view.correctionNet,-15000n);assert.equal(view.actualIncoming,0n);assert.equal(view.actualOutgoing,6500000n);
+ assert.equal(b.commit([voidReceipt('v')],0n).duplicates,1);
+ assert.throws(()=>commit(b,voidReceipt('v2')),/VOID_DEPENDENCY/);
+ assert.deepEqual(BusinessLedger.restore(owner,b.snapshot()).report(date,date),b.report(date,date));
+});
+test('void rejects wrong reason, account, date and later metadata without mutation',()=>{
+ const b=seed();commit(b,payment('p',500n,0n,[],null,500n));const log=b.snapshot();
+ assert.throws(()=>commit(b,finance('v','void-payment',{loan:'l1',target:'p',reason:'refund'})),/VOID_DEPENDENCY/);
+ assert.throws(()=>commit(b,voidReceipt('v','p','l1','2026-12-06')),/VOID_TARGET/);
+ assert.deepEqual(b.snapshot(),log);
+ commit(b,{...base('rename','rename-account'),account:'l1',label:'new'});
+ assert.throws(()=>commit(b,voidReceipt('v')),/BUSINESS_VOID_DEPENDENCY/);
+});
+test('full posted settlement derives actual dues and wallet, closes atomically and preserves original/historical terms',()=>{
+ const b=seed();assert.equal(b.settlement('l1',date).reason,'UNASSESSED_MONTHS');
+ commit(b,finance('a','assess',{loan:'l1'}),payment('p',50000n,0n,[],null,50000n));
+ const q=b.settlement('l1',date);assert.equal(q.canSettle,true);assert.equal(q.gross,7150000n);assert.equal(q.received,7100000n);assert.equal(q.walletApplied,50000n);
+ const log=b.snapshot();assert.throws(()=>commit(b,settle('s',q.received-1n,q.walletApplied)),/SETTLEMENT_BALANCE/);assert.deepEqual(b.snapshot(),log);
+ commit(b,settle('s',q.received,q.walletApplied,'bank'));
+ const a=b.account('l1','2026-12');assert.equal(a.status,'closed');assert.equal(a.principal,0n);assert.equal(a.due,0n);assert.equal(a.wallet,0n);assert.equal(a.original,6500000n);assert.equal(a.month.principal,6500000n);
+ assert.equal(b.account('l1','2027-01').month.principal,0n);
+ assert.equal(receiptPreview(b,'s').received,q.received);assert.equal(receiptPreview(b,'s').walletApplied,50000n);
+ assert.equal(dayView(b,date).incoming,7150000n);
+ assert.throws(()=>commit(b,lifecycle('re','reopen-account')),/SETTLED_REOPEN_POLICY/);
+ assert.equal(b.commit([settle('s',q.received,q.walletApplied,'bank')],0n).duplicates,1);
+ assert.deepEqual(BusinessLedger.restore(owner,b.snapshot()).account('l1','2027-01'),b.account('l1','2027-01'));
+});
+test('settlement refuses missing months, pending promise, wallet surplus, direct finance bypass, and supports wallet-only',()=>{
+ const b=seed();commit(b,finance('a','assess',{loan:'l1'}),promise('pp','pr'));
+ assert.equal(b.settlement('l1',date).reason,'BUSINESS_PENDING_PROMISE');
+ assert.throws(()=>commit(b,settle('s',7150000n)),/BUSINESS_PENDING_PROMISE/);
+ commit(b,{...base('cancel','promise-cancel'),promise:'pr'},payment('p',7150001n,0n,[],null,7150001n));
+ assert.equal(b.settlement('l1',date).reason,'WALLET_SURPLUS');
+ assert.equal(b.settlement('l1','2027-02-01').missingMonths.length,2);
+ commit(b,finance('refund','collect',{loan:'l1',effectiveMonth:null,command:{id:'refund',date,kind:'refund',amount:1n,medium:'cash'}}));
+ assert.throws(()=>commit(b,finance('bad','settle-posted',{loan:'l1',received:0n,walletApplied:7150000n,medium:'none'})),/BUSINESS_ACCOUNT_LINK_REQUIRED/);
+ commit(b,settle('s',0n,7150000n,'none'));assert.equal(dayView(b,date).rows.find(r=>r.id==='s').incoming,0n);
+ assert.throws(()=>receiptPreview(b,'s'),/RECEIPT_NOT_PAYMENT/);
+});

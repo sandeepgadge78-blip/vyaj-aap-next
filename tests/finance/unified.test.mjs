@@ -64,3 +64,27 @@ test('raw financial stream cannot bypass linked-account conversion opt-in',()=>{
  const l=new UnifiedLedger();commit(l,ud('u','open',75000n));const before=l.snapshot();
  assert.throws(()=>commit(l,conversion()),/CONVERSION_REQUIRES_LINKED_LEDGER/);assert.deepEqual(l.snapshot(),before);
 });
+test('raw streams and forged collect cannot accept linked settlement or receipt void',()=>{
+ const l=new UnifiedLedger(),linked=new UnifiedLedger(true);
+ for(const b of [l,linked])commit(b,open(),assess(),pay('p',100n,0n,[due(100n)]));
+ const voided={id:'v',date:later,kind:'void-payment',loan:'a',target:'p',reason:'entry-error-no-funds-received'};
+ const settled={id:'s',date:later,kind:'settle-posted',loan:'a',received:p('71500')-100n,walletApplied:0n,medium:'cash'};
+ assert.throws(()=>commit(l,voided),/LINKED_LEDGER_REQUIRED/);assert.throws(()=>commit(l,settled),/LINKED_LEDGER_REQUIRED/);
+ assert.throws(()=>commit(linked,collect('f','void-payment',{target:'p'})),/EVENT_KIND/);
+ assert.throws(()=>commit(linked,collect('f','settle-posted',{received:1n,walletApplied:0n,medium:'cash'})),/EVENT_KIND/);
+ commit(linked,voided);assert.equal(linked.loan('a','2026-12').due,p('6500'));
+ assert.throws(()=>UnifiedLedger.restore(linked.snapshot()),/LINKED_LEDGER_REQUIRED/);
+ assert.equal(UnifiedLedger.restore(linked.snapshot(),true).reconcile().ok,true);
+});
+test('settlement and void preserve locked historical journal; missing assessments cannot be skipped',()=>{
+ const l=new UnifiedLedger(true);commit(l,open(),assess());
+ commit(l,{id:'lock',date:'2027-01-01',kind:'lock',through:'2026-12'});
+ const historic=l.report(day,'2026-12-31');
+ commit(l,assess('jan','a','2027-01-01'),collect('jpay','payment',{amount:100n,medium:'cash',split:{dues:[due(100n)],principal:0n},advance:0n},null,'a','2027-01-01'));
+ commit(l,{id:'v',date:'2027-01-01',kind:'void-payment',loan:'a',target:'jpay',reason:'entry-error-no-funds-received'});
+ assert.deepEqual(l.report(day,'2026-12-31'),historic);
+ assert.equal(l.settlement('a','2027-02-01').reason,'UNASSESSED_MONTHS');
+ const q=l.settlement('a','2027-01-01');assert.equal(q.canSettle,true);
+ commit(l,{id:'s',date:'2027-01-01',kind:'settle-posted',loan:'a',received:q.received,walletApplied:q.walletApplied,medium:'cash'});
+ assert.equal(l.loan('a','2027-01').actualPrincipal,0n);assert.deepEqual(l.report(day,'2026-12-31'),historic);
+});

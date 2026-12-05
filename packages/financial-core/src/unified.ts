@@ -2,6 +2,7 @@ import {calendarDay, money, type Entry} from './core.js';
 import {PrincipalTimeline, type Terms} from './terms.js';
 import {CollectionLedger, type Command} from './collections.js';
 import {UdhaariLedger, type UdhaariCommand} from './udhaari.js';
+import {settlementQuote} from './settlement.js';
 import {ManualAccountingBook, accountingReport, type Account} from './accounting.js';
 
 type Medium='cash'|'bank'|'upi';
@@ -12,6 +13,8 @@ export type FinancialEvent=EventBase & Readonly<
  {kind:'terms';loan:string;effectiveMonth:string;terms:Terms}|
  {kind:'assess';loan:string}|
  {kind:'collect';loan:string;command:Command;effectiveMonth:string|null}|
+ {kind:'void-payment';loan:string;target:string;reason:'entry-error-no-funds-received'}|
+ {kind:'settle-posted';loan:string;received:bigint;walletApplied:bigint;medium:Medium|'none'}|
  {kind:'udhaari';command:UdhaariCommand}|
  {kind:'manual';entry:Entry}|
  {kind:'reverse-manual';target:string}|
@@ -73,6 +76,8 @@ function unpack(wire:string):FinancialEvent{
         default:throw new RangeError('EVENT_KIND');
       }break;
     }
+    case 'void-payment':exact(e,[...base,'loan','target','reason']);break;
+    case 'settle-posted':exact(e,[...base,'loan','received','walletApplied','medium']);break;
     case 'udhaari':exact(e,[...base,'command']);exact(e.command,[...base,'account','amount',e.command.kind==='convert'?'destination':'medium']);break;
     case 'manual':exact(e,[...base,'entry']);exact(e.entry,['id','date','postings']);if(!Array.isArray(e.entry.postings))throw new RangeError('EVENT_FIELDS');for(const p of e.entry.postings)exact(p,['account','debit','credit']);break;
     case 'reverse-manual':exact(e,[...base,'target']);break;
@@ -82,7 +87,7 @@ function unpack(wire:string):FinancialEvent{
   return e;
 }
 const manualChart:readonly Account[]=[{id:'cash',kind:'asset',liquid:true},{id:'bank',kind:'asset',liquid:true},{id:'capital',kind:'equity',liquid:false},{id:'expense',kind:'expense',liquid:false}];
-type Loan={timeline:PrincipalTimeline;ledger:CollectionLedger;assessed:Set<string>;effective:string;start:string};
+type Loan={timeline:PrincipalTimeline;ledger:CollectionLedger;assessed:Set<string>;effective:string;start:string;opened:string};
 class Projection{
   constructor(private readonly linkedConversion:boolean){}
   readonly loans=new Map<string,Loan>();readonly udhaari=new UdhaariLedger();readonly manual=new ManualAccountingBook(manualChart);
@@ -113,7 +118,7 @@ class Projection{
         const loan=id(e.loan);if(this.loans.has(loan))throw new Error('LOAN_EXISTS');
         const timeline=new PrincipalTimeline(e.principal,ym,e.terms),ledger=new CollectionLedger(e.compoundEnabled);
         ledger.execute({id:key,date:e.date,kind:'disburse',amount:e.principal,medium:e.medium},0n);
-        this.loans.set(loan,{timeline,ledger,assessed:new Set(),effective:ym,start:ym});this.#entry(ledger.entries().at(-1)!,loan);break;
+        this.loans.set(loan,{timeline,ledger,assessed:new Set(),effective:ym,start:ym,opened:e.date});this.#entry(ledger.entries().at(-1)!,loan);break;
       }
       case 'convert-udhaari':{
         if(!this.linkedConversion)throw new Error('CONVERSION_REQUIRES_LINKED_LEDGER');
@@ -123,7 +128,7 @@ class Projection{
         const timeline=new PrincipalTimeline(e.amount,ym,e.terms),ledger=new CollectionLedger(e.compoundEnabled);
         this.udhaari.execute({id:key,date:e.date,kind:'convert',account:source,destination:loan,amount:e.amount},this.udhaari.revision);
         ledger.execute({id:key,date:e.date,kind:'conversion-open',amount:e.amount},0n);
-        this.loans.set(loan,{timeline,ledger,assessed:new Set(),effective:ym,start:ym});
+        this.loans.set(loan,{timeline,ledger,assessed:new Set(),effective:ym,start:ym,opened:e.date});
         // एकच global journal: उधारी asset कमी, कर्ज principal वाढ; रोख हालचाल नाही.
         const entry=this.udhaari.entries().at(-1)!;
         this.#entry({...entry,postings:entry.postings.map(p=>({...p,account:p.account==='loan:'+loan?'L:'+loan+':principal':p.account}))});
@@ -146,6 +151,34 @@ class Projection{
         else if(e.effectiveMonth!==null)throw new Error('EFFECTIVE_UNEXPECTED');
         this.#entry(l.ledger.entries().at(-1)!,e.loan);break;
       }
+      case 'void-payment':{
+        if(!this.linkedConversion)throw new Error('LINKED_LEDGER_REQUIRED');
+        const l=this.#loan(e.loan),target=id(e.target,128);
+        const originalWire=this.ids.get(target);
+        if(e.reason!=='entry-error-no-funds-received'||!originalWire||[...this.ids.keys()].at(-1)!==target)throw new Error('VOID_DEPENDENCY');
+        const original=unpack(originalWire);
+        if(original.kind!=='collect'||original.loan!==e.loan||original.command.kind!=='payment'||original.date!==e.date)throw new Error('VOID_TARGET');
+        const delta=original.command.split.principal;
+        if(delta>0n){
+          const effective=original.effectiveMonth;if(effective===null)throw new Error('EFFECTIVE_REQUIRED');
+          this.#effective(l,effective,ym);
+          l.timeline.append({id:key,month:effective,kind:'add',amount:delta},l.timeline.revision);
+        }
+        l.ledger.execute({id:key,date:e.date,kind:'void-payment',target},l.ledger.revision);
+        this.#entry(l.ledger.entries().at(-1)!,e.loan);break;
+      }
+      case 'settle-posted':{
+        if(!this.linkedConversion)throw new Error('LINKED_LEDGER_REQUIRED');
+        const l=this.#loan(e.loan),preview=this.settlement(e.loan,e.date);
+        if(!preview.canSettle)throw new Error('SETTLEMENT_NOT_READY:'+preview.reason);
+        const principal=l.ledger.principal;
+        l.ledger.execute({id:key,date:e.date,kind:'settle-posted',received:e.received,walletApplied:e.walletApplied,medium:e.medium},l.ledger.revision);
+        if(principal>0n){
+          const effective=nextMonth(ym);this.#effective(l,effective,ym);
+          l.timeline.append({id:key,month:effective,kind:'reduce',amount:principal},l.timeline.revision);l.effective=effective;
+        }
+        this.#entry(l.ledger.entries().at(-1)!,e.loan);break;
+      }
       case 'udhaari':{
         const c=e.command;if(c.id!==key||c.date!==e.date)throw new Error('COMMAND_BINDING');
         if(c.kind==='convert')throw new Error('CONVERSION_NOT_INTEGRATED');
@@ -162,6 +195,17 @@ class Projection{
       default:throw new RangeError('EVENT_KIND');
     }
     this.ids.set(key,wire);this.last=e.date;return true;
+  }
+  settlement(key:string,date:string){
+    calendarDay(date);const l=this.#loan(key),ym=date.slice(0,7);
+    if(date<l.opened||(this.last!==null&&date<this.last))throw new Error('QUOTE_DATE_ORDER');
+    const missing:string[]=[];for(let m=l.start;m<=ym;m=nextMonth(m))if(!l.assessed.has(m))missing.push(m);
+    const principal=l.ledger.principal,due=l.ledger.due,wallet=l.ledger.wallet,gross=money(principal+due);
+    const reason=this.locked!==null&&ym<=this.locked?'MONTH_LOCKED':missing.length?'UNASSESSED_MONTHS':l.effective>ym?'FUTURE_TERMS_OR_PRINCIPAL':wallet>gross?'WALLET_SURPLUS':gross===0n?'NOTHING_DUE':principal>0n&&ym==='2199-12'?'DATE_RANGE':null;
+    const m=l.timeline.view(ym),paidCurrent=l.assessed.has(ym)?money(m.interest-l.ledger.dueFor(ym)):0n;
+    const quote=settlementQuote({month:{...m,principal},startDate:l.opened,asOf:date,paidCurrent,pastDue:money(due-l.ledger.dueFor(ym)),lateFee:0n,wallet,proration:'assessed-month'});
+    return Object.freeze({date,principal,due,wallet,gross,dues:l.ledger.dues(),missingMonths:Object.freeze(missing),canSettle:reason===null,reason,
+      received:wallet<=gross?gross-wallet:0n,walletApplied:wallet<=gross?wallet:gross,quote,quoteOnly:true});
   }
   report(from:string,to:string){return accountingReport([...this.catalog.values()],this.journal,from,to);}
   reconcile(){
@@ -196,6 +240,7 @@ export class UnifiedLedger{
   snapshot():readonly string[]{return Object.freeze([...this.#log]);}
   entries():readonly Entry[]{return Object.freeze([...this.#state.journal]);}
   loan(key:string,ym:string){return this.#state.loan(key,ym);}
+  settlement(key:string,date:string){return this.#state.settlement(key,date);}
   udhaari(key:string){return this.#state.udhaari.view(key);}
   report(from:string,to:string){return this.#state.report(from,to);}
   reconcile(){return this.#state.reconcile();}

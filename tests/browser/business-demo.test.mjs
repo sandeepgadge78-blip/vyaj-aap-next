@@ -54,3 +54,14 @@ test('sample conversion preview and confirmation preserves original total and li
  assert.equal(await page.locator('#summary').textContent(),before);
  assert.equal(await page.getByRole('button',{name:'Conversion preview'}).count(),0);
 });
+test('settlement preview and explicit demo confirmation closes posted loan; pending promise blocked',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);
+ await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ await page.getByRole('button',{name:'Settlement preview L1'}).click();assert.match(await page.locator('#panel').textContent(),/BUSINESS_PENDING_PROMISE/);
+ await page.locator('#customer').evaluate(n=>{n.value='C2';n.dispatchEvent(new Event('change'));});
+ await page.getByRole('button',{name:'Settlement preview L2'}).click();
+ assert.match(await page.locator('#panel').textContent(),/22000.00/);
+ await page.getByRole('button',{name:'नमुना Settlement निश्चित करा'}).click();
+ assert.match(await page.locator('#panel').textContent(),/closed/);
+ assert.equal(await page.getByRole('button',{name:'Settlement preview L2'}).count(),0);
+});

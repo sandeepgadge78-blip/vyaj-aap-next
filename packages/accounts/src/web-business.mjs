@@ -11,11 +11,11 @@ import {inspectRecoveryCheckpoint} from '../../data/src/recovery-validation.mjs'
 
 const stream='business-integrated-v1';
 function action(c){
-  if(c.kind==='convert-account')return 'settlement';
+  if(c.kind==='convert-account'||c.kind==='settle-account')return 'settlement';
   if(c.kind==='recycle-account')return 'delete';
   if(c.kind==='restore-account'||c.kind==='reopen-account')return 'restore';
   if(c.kind==='close-account'||c.kind==='finance'&&c.event?.kind==='lock')return 'month-close';
-  if(c.kind==='finance'&&c.event?.kind==='reverse-manual')return 'reversal';
+  if(c.kind==='finance'&&['reverse-manual','void-payment'].includes(c.event?.kind))return 'reversal';
   return null;
 }
 function critical(commands){
@@ -50,6 +50,7 @@ export async function openWebBusiness({name,owner,key,gate,session}){
       accounts:(a,ym,f)=>read(a,b=>b.accounts(ym,f)),profiles:(a,f)=>read(a,b=>b.profiles(f)),customer360:(a,id,ym)=>read(a,b=>b.customer360(id,ym)),
       promises:(a,f)=>read(a,b=>b.promises(f)),day:(a,d,f)=>read(a,b=>dayView(b,d,f)),month:(a,ym)=>read(a,b=>monthNotes(b,ym)),
       passbook:(a,id,from,to,f)=>read(a,b=>passbook(b,id,from,to,f)),receipt:(a,id)=>read(a,b=>receiptPreview(b,id)),
+      settlement:(a,id,date)=>read(a,b=>b.settlement(id,date)),
       correctionPreview:(a,id)=>read(a,b=>receiptCorrectionPreview(b,id)),
       reminders:(a,d)=>read(a,b=>reminderPreview(b,d)),report:(a,from,to)=>read(a,b=>b.report(from,to)),
       async prepareCsv(anchor,from,to,filters){

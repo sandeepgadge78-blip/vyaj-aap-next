@@ -9,7 +9,9 @@ export type Command = Readonly<{id:string; date:string} & (
   {kind:'accrue'|'conversion-open'; amount:bigint} |
   {kind:'payment'; amount:bigint; medium:Medium; split:Split; advance:bigint} |
   {kind:'apply'; amount:bigint; split:Split} |
-  {kind:'compound'}
+  {kind:'compound'} |
+  {kind:'void-payment'; target:string} |
+  {kind:'settle-posted'; received:bigint; walletApplied:bigint; medium:Medium|'none'}
 )>;
 function nonnegative(n:bigint):bigint { if(money(n)<0n) throw new RangeError('NEGATIVE'); return n; }
 function positive(n:bigint):bigint { if(nonnegative(n)===0n) throw new RangeError('ZERO'); return n; }
@@ -32,6 +34,14 @@ function checked(c:Command):Command {
     case 'payment': return Object.freeze({id,date,kind,amount:positive(c.amount),medium:medium(c.medium),split:normalizeSplit(c.split),advance:nonnegative(c.advance)});
     case 'apply': return Object.freeze({id,date,kind,amount:positive(c.amount),split:normalizeSplit(c.split)});
     case 'compound': return Object.freeze({id,date,kind});
+    case 'void-payment':
+      if(typeof c.target!=='string'||!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/.test(c.target))throw new RangeError('TARGET');
+      return Object.freeze({id,date,kind,target:c.target});
+    case 'settle-posted':
+      nonnegative(c.received);nonnegative(c.walletApplied);
+      if(c.received===0n?c.medium!=='none':c.medium==='none')throw new RangeError('SETTLEMENT_MEDIUM');
+      if(c.medium!=='none')medium(c.medium);
+      return Object.freeze({id,date,kind,received:c.received,walletApplied:c.walletApplied,medium:c.medium});
     default: throw new RangeError('KIND');
   }
 }
@@ -55,6 +65,7 @@ export class CollectionLedger {
   get netBank():bigint{return this.#journal.balance('bank');}
   get due():bigint{return this.#journal.balance('interest');}
   dueFor(m:string):bigint{return this.#dues.get(month(m))??0n;}
+  dues(){return Object.freeze([...this.#dues].filter(([,amount])=>amount>0n).map(([month,amount])=>Object.freeze({month,amount})).sort((a,b)=>a.month.localeCompare(b.month)));}
   entries(){return this.#journal.entries();}
   commands():readonly Command[]{return Object.freeze([...this.#commands.values()]);}
   lockThrough(m:string,expected:bigint):void{
@@ -86,6 +97,27 @@ export class CollectionLedger {
       case 'payment':if(money(allocate(c.split)+c.advance)!==c.amount)throw new Error('ALLOCATION_MISMATCH');post(fund(c.medium),c.amount,0n);post('wallet',0n,c.advance);break;
       case 'apply':if(c.amount>this.wallet)throw new Error('WALLET_EXCESS');if(allocate(c.split)!==c.amount)throw new Error('ALLOCATION_MISMATCH');post('wallet',c.amount,0n);break;
       case 'refund':if(c.amount>this.wallet)throw new Error('WALLET_EXCESS');post('wallet',c.amount,0n);post(fund(c.medium),0n,c.amount);break;
+      // चुकीची receipt (प्रत्यक्ष पैसे आलेले नाहीत): मूळ posting जशीच्या तशी उलट करा.
+      case 'void-payment':{
+        const original=this.#commands.get(c.target),last=[...this.#commands.values()].at(-1);
+        if(original?.kind!=='payment'||last?.id!==c.target||original.date!==c.date)throw new Error('VOID_DEPENDENCY');
+        if(this.wallet<original.advance)throw new Error('VOID_WALLET');
+        for(const a of original.split.dues)next.set(a.month,money((next.get(a.month)??0n)+a.amount));
+        const entry=this.#journal.entries().at(-1)!;
+        if(entry.id!==c.target)throw new Error('VOID_JOURNAL');
+        for(const p of entry.postings)post(p.account,p.credit,p.debit);
+        break;
+      }
+      // फक्त आधीच ledger मध्ये नोंदलेली बाकी; कोणतीही waiver किंवा नवीन व्याज नाही.
+      case 'settle-posted':{
+        const gross=money(this.principal+this.due);
+        if(gross<=0n||this.wallet>gross||c.walletApplied!==this.wallet||money(c.received+c.walletApplied)!==gross)throw new Error('SETTLEMENT_BALANCE');
+        for(const [m] of next)next.set(m,0n);
+        post('principal',0n,this.principal);post('interest',0n,this.due);
+        post('wallet',c.walletApplied,0n);
+        if(c.medium!=='none')post(fund(c.medium),c.received,0n);
+        break;
+      }
       case 'compound':{
         if(!this.#enabled)throw new Error('COMPOUND_DISABLED');if(this.#compounds.has(ym))throw new Error('COMPOUND_EXISTS');
         let total=0n;for(const [m,d] of next)if(m<ym){total=money(total+d);next.set(m,0n);}

@@ -25,7 +25,7 @@ function customerList(){
 }
 function metric(name,value){const n=el('div',undefined,'metric');n.append(el('span',name,'muted'),el('strong',value));return n;}
 function card(title,lines){const n=el('article',undefined,'card');n.append(el('h3',title));for(const line of lines)n.append(el('p',line));return n;}
-function showRows(title,rows){const n=card(title,rows.length?rows.map(r=>r.date+' · '+r.category+' · '+rupees(r.incoming)+' जमा / '+rupees(r.outgoing)+' खर्च'):['नोंद नाही']);$('panel').append(n);}
+function showRows(title,rows){const n=card(title,rows.length?rows.map(r=>r.date+' · '+r.category+' · '+rupees(r.incoming)+' जमा / '+rupees(r.outgoing)+(r.correction?' दुरुस्ती (प्रत्यक्ष परतावा नाही)':' खर्च')):['नोंद नाही']);$('panel').append(n);}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
  for(const [key,label] of tabs){const n=button(label,()=>{tab=key;render();});n.setAttribute('aria-pressed',String(tab===key));$('tabs').append(n);}
@@ -36,6 +36,16 @@ function render(){
   const n=card(a.label,[a.type+' · '+a.status,'सध्याची शिल्लक '+rupees(a.principal),'बाकी व्याज '+rupees(a.due),'जामीनदार: '+(a.guarantors.map(g=>g.name).join(', ')||'नाही')]);
   if(a.convertedTo)n.append(el('p','नवीन कर्ज: '+a.convertedTo));
   if(a.convertedFrom)n.append(el('p','मूळ उधारी: '+a.convertedFrom));
+  if(a.type==='loan'&&a.status==='active'&&ym===date.slice(0,7)){
+   n.append(button('Settlement preview '+a.id,()=>{
+    const q=b.settlement(a.id,date),rev=b.revision;
+    const preview=card('Settlement — फक्त नमुना',['नोंदवलेली बाकी '+rupees(q.gross),'Wallet '+rupees(q.walletApplied),'जमा आवश्यक '+rupees(q.received),'पूर्ण महिना अंदाज '+rupees(q.quote.full.payable),'Pro-rata अंदाज '+rupees(q.quote.proRata.payable),'अंदाजातून व्याजमाफी केली जात नाही.']);
+    if(q.canSettle)preview.append(button('नमुना Settlement निश्चित करा',()=>{
+     const id='demo-'+(++sequence);b.commit([{...base(id,'settle-account'),event:{id,date,kind:'settle-posted',loan:a.id,received:q.received,walletApplied:q.walletApplied,medium:q.received===0n?'none':'cash'}}],rev);render();
+    }));else preview.append(el('p','Settlement बंद: '+q.reason));
+    n.append(preview);
+   }));
+  }
   if(a.type==='udhaari'&&a.status==='active'&&a.principal>0n&&ym===date.slice(0,7)){
    n.append(button('Conversion preview',()=>{
     const id='demo-'+(++sequence),amount=a.principal;
@@ -60,8 +70,10 @@ function render(){
  if(tab==='tools'){
   const n=card('Read-only हिशोबाचे साधने',[]),a=el('div',undefined,'actions');a.append(button('दिवसाच्या नोंदी',()=>showRows('दिवस — '+date,dayView(b,date).rows)),button('महिना नोंदी',()=>showRows('महिना — '+ym,monthNotes(b,ym).rows)));
   for(const account of v.accounts)a.append(button('Passbook '+account.id,()=>showRows(account.label,passbook(b,account.id,'2026-12-01','2199-12-31').rows)));
-  if(selected==='C1')a.append(button('Receipt preview',()=>{const r=receiptPreview(b,'pay1');$('panel').append(card('Receipt '+r.transactionId,[r.date,rupees(r.received),r.medium]));}));
-  if(selected==='C1')a.append(button('Correction review',()=>{const r=receiptCorrectionPreview(b,'pay1');$('panel').append(card('Correction review — write बंद',[rupees(r.receipt.received),'नंतरच्या खाते नोंदी: '+r.laterAccountEvents.length,'दुरुस्तीचे धोरण मंजूर नाही.']));}));
+  if(selected==='C1')a.append(button('Receipt preview',()=>{const r=receiptPreview(b,'pay1');$('panel').append(card('Receipt '+r.transactionId,[r.date,rupees(r.received),r.medium,r.status]));}));
+  if(selected==='C1')a.append(button('Correction review',()=>{const r=receiptCorrectionPreview(b,'pay1'),rev=b.revision,n=card('Correction review',[rupees(r.receipt.received),'नंतरच्या खाते नोंदी: '+r.laterAccountEvents.length,r.canCommit?'फक्त पैसे आले नसल्यास दुरुस्ती':'दुरुस्ती बंद: '+r.reason]);
+   if(r.canCommit)n.append(button('नमुना चुकीची Receipt उलट करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'finance'),event:{id,date,kind:'void-payment',loan:r.receipt.account,target:r.receipt.transactionId,reason:r.allowedReason}}],rev);render();}));
+   $('panel').append(n);}));
   n.append(a);$('panel').append(n);
  }
 }

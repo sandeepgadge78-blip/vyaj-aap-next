@@ -23,6 +23,7 @@ async function open(f,suffix='a',bytes=f.data.bytes){
     plan=await service.prepareCommit(copy,rev,anchor);return plan.commit(plan.action&&approved?await permit(plan.action,plan.digest):{});},
    customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
    correction:(anchor,id)=>service.correctionPreview(anchor,id),
+   settlement:(anchor,id)=>service.settlement(anchor,id,"2026-12-05"),receipt:(anchor,id)=>service.receipt(anchor,id),
    recover:async (anchor,approved)=>service.resumeRecovery(anchor,approved?await permit('restore',anchor):{}),
    async export(secret,anchor,approved=true){backup=await service.prepareBackup(secret,anchor);const blob=backup.download(approved?await permit('export',backup.digest):{});return [...new Uint8Array(await blob.arrayBuffer())];},
    async restore(bytes,secret,approved=true){restore=await service.previewRestore(new Blob([Uint8Array.from(bytes)]),secret);return restore.apply(approved?await permit('restore',restore.digest):{});},
@@ -100,4 +101,22 @@ test('conversion PIN, encrypted restore and correction preview preserve cash and
  const review=await f.call(p,'correction',b.anchor,'r');assert.equal(review.data.canCommit,false);assert.equal(review.data.laterAccountEvents[0].id,'conv');
  const secret='ac'.repeat(32),file=await f.call(p,'export',secret,b.anchor),q=await open(f,'conv',Array(32).fill(7));
  const restored=await f.call(q,'restore',file,secret);assert.deepEqual((await f.call(q,'customer',restored.anchor)).data,v.data);
+});
+test('PIN-protected same-day void and full settlement, backup restore and receipt audit',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize');
+ const finance=(id,kind,fields)=>({owner,id,date,kind:'finance',event:{id,date,kind,...fields}});
+ const a=await f.call(p,'commit',[profile,loan,finance('a','assess',{loan:'l'}),finance('pay','collect',{loan:'l',effectiveMonth:null,command:{id:'pay',date,kind:'payment',amount:10000n,medium:'cash',split:{dues:[{month:'2026-12',amount:5000n}],principal:0n},advance:5000n}})],0n,i.anchor);
+ assert.equal((await f.call(p,'correction',a.anchor,'pay')).data.canCommit,true);
+ const v=finance('void','void-payment',{loan:'l',target:'pay',reason:'entry-error-no-funds-received'});
+ await assert.rejects(f.call(p,'commit',[v],a.revision,a.anchor,false),/CRITICAL_DENIED/);
+ const b=await f.call(p,'commit',[v],a.revision,a.anchor);assert.equal((await f.call(p,'receipt',b.anchor,'pay')).data.status,'voided');
+ const q=(await f.call(p,'settlement',b.anchor,'l')).data;assert.equal(q.canSettle,true);
+ const s={owner,id:'settle',date,kind:'settle-account',event:{id:'settle',date,kind:'settle-posted',loan:'l',received:q.received,walletApplied:q.walletApplied,medium:'upi'}};
+ await assert.rejects(f.call(p,'commit',[s],b.revision,b.anchor,false),/CRITICAL_DENIED/);
+ const c=await f.call(p,'commit',[s],b.revision,b.anchor);
+ assert.equal((await f.call(p,'customer',c.anchor)).data.accounts[0].status,'closed');
+ assert.equal((await f.call(p,'receipt',c.anchor,'settle')).data.received,q.received);
+ const day=(await f.call(p,'day',c.anchor)).data;assert.equal(day.actualIncoming,q.received);assert.equal(day.correctionNet,-10000n);
+ const secret='ad'.repeat(32),file=await f.call(p,'export',secret,c.anchor),r=await open(f,'settle',Array(32).fill(9)),restored=await f.call(r,'restore',file,secret);
+ assert.deepEqual((await f.call(r,'day',restored.anchor)).data,day);
 });
