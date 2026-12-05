@@ -40,6 +40,21 @@ export async function openFixture({name,bytes,owner='demo',stream='ledger',basic
       const file=entry.download(await authorize('export',entry.digest,'123456'));
       return (await backup.previewRestore(file,secret)).summary;
     },
+    async driveCopy(time,secret,authorized=true){
+      let sent=0;
+      const transport={
+        destination:Object.freeze({accountId:'demo-account',rootId:'demo-root',folderId:'demo-folder'}),
+        reserveId:async()=> 'demo-file',
+        publish:async({file,fingerprint,fileId},guard)=>{
+          guard();sent++;
+          const bytes=new Uint8Array(await file.arrayBuffer());
+          if(new TextDecoder().decode(bytes.slice(0,8))!=='VYAJBKP1')throw new Error('NOT_ENCRYPTED');
+          return {fileId,fingerprint,sent};
+        }
+      };
+      const plan=await backup.vault.prepareDriveUpload(time,secret,transport);
+      return plan.upload(authorized?await authorize('export',plan.digest,'123456'):{});
+    },
     vaultStatus:()=>backup.vault.status(),
     listEntries:opts=>backup.vault.listEntries(opts),
     async configureRetention(secret,halfMonthlyEnabled,authorized=true){

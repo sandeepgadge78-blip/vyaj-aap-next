@@ -22,6 +22,7 @@ export default [
         navigator: 'readonly',
         performance: 'readonly',
         process: 'readonly',
+        Response: 'readonly',
         setTimeout: 'readonly',
         structuredClone: 'readonly',
         TextDecoder: 'readonly',

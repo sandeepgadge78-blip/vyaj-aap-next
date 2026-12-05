@@ -1,3 +1,4 @@
+import {prepareDemoDriveUpload} from './drive-demo-upload.mjs';
 const interval=5*60*60*1000;
 const encoder=new TextEncoder();
 const businessDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'});
@@ -480,6 +481,14 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
         });
       });
       guard();return result;
+    },
+    async prepareDriveUpload(time,secret,transport,fileId){
+      guard();
+      if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');
+      const copy=await copyAt(await db(),time);
+      await verifyCopyWithSecret(copy,secret);
+      return prepareDemoDriveUpload({transport,gate,session,owner,stream,file:copy.file,
+        fingerprint:copy.fingerprint,fileId,assertCurrent:guard});
     },
     async prepareDownload(time){
       if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');

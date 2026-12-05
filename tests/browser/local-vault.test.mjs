@@ -204,3 +204,16 @@ test('verified monthly-permanent allows safe pruning while preserving emergency,
   assert.equal((await f.call(p,'previewCopy',cleanFinal.time,secret)).confirmedEvents,2);
   assert.equal((await f.call(p,'previewCopy',emerg.time,secret)).confirmedEvents,1);
 });
+
+test('Drive plan integrates verified local archive with owner export permit',async t=>{
+  const {f,p,secret}=await setup(t);
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  const [time]=await f.call(p,'listCopies');
+  await assert.rejects(f.call(p,'driveCopy',time,'0'.repeat(64)),/OperationError|decrypt/);
+  await assert.rejects(f.call(p,'driveCopy',time,secret,false),/CRITICAL_DENIED/);
+  const result=await f.call(p,'driveCopy',time,secret);
+  assert.equal(result.fileId,'demo-file');
+  assert.equal(result.sent,1);
+  assert.match(result.fingerprint,/^[a-f0-9]{64}$/);
+  assert.deepEqual(await f.call(p,'listCopies'),[time]);
+});
