@@ -37,17 +37,23 @@ export class CheckpointRecoveryJournal{
     const next=revision(r.next_rev);if(next<=head.revision||next-head.revision>64)throw new Error('JOURNAL_FORMAT');
     return {head,pending:{anchor:anchor(r.next_anchor),row:copyCheckpoint({version:1,owner:this.#owner,stream:this.#stream,revision:next,nonce:r.next_nonce,ciphertext:r.next_cipher})}};
   }
-  async enroll(empty,key){
+  isEnrolled(){
+    this.#open();
+    return Boolean(this.#db.prepare('SELECT 1 FROM recovery_heads WHERE owner=? AND stream=?').get(this.#owner,this.#stream));
+  }
+  async enroll(empty,key,beforeWrite){
     this.#open();const a=await checked(empty,this.#owner,this.#stream,key);if(a.row.revision!==0)throw new Error('INITIAL_REVISION');this.#open();
+    beforeWrite?.();
     const result=this.#db.prepare('INSERT INTO recovery_heads(owner,stream,rev,anchor) VALUES(?,?,0,?) ON CONFLICT(owner,stream) DO NOTHING').run(this.#owner,this.#stream,a.anchor);
     if(result.changes!==1)throw new Error('JOURNAL_EXISTS');return Object.freeze({revision:0,anchor:a.anchor});
   }
-  async stage(previous,next,key){
+  async stage(previous,next,key,beforeWrite){
     const {head,pending}=this.#read();if(pending)throw new Error('RECOVERY_PENDING');
     const a=await checked(previous,this.#owner,this.#stream,key,head.anchor);
     const b=await checked(checkReplacement(a.row,next),this.#owner,this.#stream,key);
     if(a.row.revision!==head.revision||b.row.revision-a.row.revision>64||!a.log.every((wire,i)=>wire===b.log[i]))throw new Error('NON_APPEND');
-    this.#open();const result=this.#db.prepare('UPDATE recovery_heads SET next_rev=?,next_anchor=?,next_nonce=?,next_cipher=? WHERE owner=? AND stream=? AND rev=? AND anchor=? AND next_rev IS NULL').run(b.row.revision,b.anchor,b.row.nonce,b.row.ciphertext,this.#owner,this.#stream,head.revision,head.anchor);
+    this.#open();beforeWrite?.();
+    const result=this.#db.prepare('UPDATE recovery_heads SET next_rev=?,next_anchor=?,next_nonce=?,next_cipher=? WHERE owner=? AND stream=? AND rev=? AND anchor=? AND next_rev IS NULL').run(b.row.revision,b.anchor,b.row.nonce,b.row.ciphertext,this.#owner,this.#stream,head.revision,head.anchor);
     if(result.changes!==1)throw new Error('JOURNAL_CONFLICT');return Object.freeze({revision:b.row.revision,anchor:b.anchor});
   }
   async #inspect(observed,key){
@@ -64,9 +70,10 @@ export class CheckpointRecoveryJournal{
     const s=await this.#inspect(observed,key);this.#open();return Object.freeze({status:s.status,head:s.head,pending:s.pending?Object.freeze({revision:s.pending.row.revision,anchor:s.pending.anchor}):null,candidate:s.status==='awaiting-write'?copyCheckpoint(s.pending.row):null});
   }
   // फक्त verified observed checkpoint चा anchor पुढे न्या; financial DB बदलत नाही.
-  async confirm(observed,key){
+  async confirm(observed,key,beforeWrite){
     const s=await this.#inspect(observed,key);if(s.status!=='candidate-observed')throw new Error('CANDIDATE_NOT_OBSERVED');
-    const p=s.pending;this.#open();const result=this.#db.prepare('UPDATE recovery_heads SET rev=next_rev,anchor=next_anchor,next_rev=NULL,next_anchor=NULL,next_nonce=NULL,next_cipher=NULL WHERE owner=? AND stream=? AND rev=? AND anchor=? AND next_rev=? AND next_anchor=? AND next_nonce=? AND next_cipher=?').run(this.#owner,this.#stream,s.head.revision,s.head.anchor,p.row.revision,p.anchor,p.row.nonce,p.row.ciphertext);
+    const p=s.pending;this.#open();beforeWrite?.();
+    const result=this.#db.prepare('UPDATE recovery_heads SET rev=next_rev,anchor=next_anchor,next_rev=NULL,next_anchor=NULL,next_nonce=NULL,next_cipher=NULL WHERE owner=? AND stream=? AND rev=? AND anchor=? AND next_rev=? AND next_anchor=? AND next_nonce=? AND next_cipher=?').run(this.#owner,this.#stream,s.head.revision,s.head.anchor,p.row.revision,p.anchor,p.row.nonce,p.row.ciphertext);
     if(result.changes!==1)throw new Error('JOURNAL_CONFLICT');return Object.freeze({revision:p.row.revision,anchor:p.anchor});
   }
   close(){if(!this.#closed){this.#closed=true;this.#db.close();}}
