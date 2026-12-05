@@ -1,5 +1,5 @@
 import {BusinessLedger} from './business-ledger.mjs';
-import {dayView,monthNotes,passbook,receiptPreview,reminderPreview,activityView,activityCsv} from './business-views.mjs';
+import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,activityView,activityCsv} from './business-views.mjs';
 import {FinancialCheckpointService} from '../../data/src/financial-checkpoint-service.mjs';
 import {IndexedDbCheckpointPort} from '../../data/src/indexeddb-checkpoint.mjs';
 import {IndexedDbRecoveryJournal} from '../../data/src/indexeddb-recovery-journal.mjs';
@@ -11,6 +11,7 @@ import {inspectRecoveryCheckpoint} from '../../data/src/recovery-validation.mjs'
 
 const stream='business-integrated-v1';
 function action(c){
+  if(c.kind==='convert-account')return 'settlement';
   if(c.kind==='recycle-account')return 'delete';
   if(c.kind==='restore-account'||c.kind==='reopen-account')return 'restore';
   if(c.kind==='close-account'||c.kind==='finance'&&c.event?.kind==='lock')return 'month-close';
@@ -49,6 +50,7 @@ export async function openWebBusiness({name,owner,key,gate,session}){
       accounts:(a,ym,f)=>read(a,b=>b.accounts(ym,f)),profiles:(a,f)=>read(a,b=>b.profiles(f)),customer360:(a,id,ym)=>read(a,b=>b.customer360(id,ym)),
       promises:(a,f)=>read(a,b=>b.promises(f)),day:(a,d,f)=>read(a,b=>dayView(b,d,f)),month:(a,ym)=>read(a,b=>monthNotes(b,ym)),
       passbook:(a,id,from,to,f)=>read(a,b=>passbook(b,id,from,to,f)),receipt:(a,id)=>read(a,b=>receiptPreview(b,id)),
+      correctionPreview:(a,id)=>read(a,b=>receiptCorrectionPreview(b,id)),
       reminders:(a,d)=>read(a,b=>reminderPreview(b,d)),report:(a,from,to)=>read(a,b=>b.report(from,to)),
       async prepareCsv(anchor,from,to,filters){
         const state=await read(anchor,b=>activityCsv(activityView(b,from,to,filters)));

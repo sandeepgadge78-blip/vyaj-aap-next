@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {BusinessLedger} from '../../packages/accounts/src/business-ledger.mjs';
-import {dayView,monthNotes,passbook,receiptPreview,reminderPreview,rescheduleDate,activityCsv,formatPaise} from '../../packages/accounts/src/business-views.mjs';
+import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,activityCsv,formatPaise} from '../../packages/accounts/src/business-views.mjs';
 import {parseRate} from '../../dist/finance/core.js';
 const owner='demo',date='2026-12-05';
 const base=(id,kind,d=date)=>({owner,id,date:d,kind});
@@ -100,4 +100,40 @@ test('exact CSV/large BigInt formatting, range checks, no formula injection in t
 });
 test('account view before opening month does not fabricate historic balances',()=>{
  const b=seed();const a=b.account('l1','2026-11');assert.equal(a.principal,null);assert.equal(a.due,null);
+});
+const convert=(id='conv',amount=75000n,source='u1',loan='l2')=>({...base(id,'convert-account'),label:'Converted',event:{id,date,kind:'convert-udhaari',source,loan,amount,terms:open('x','y').event.terms,compoundEnabled:false}});
+test('conversion preserves customer, original udhaari and guarantee; both passbooks link exactly one noncash row',()=>{
+ const b=seed();commit(b,ud('u','u1','open',100000n),ud('r','u1','repay',25000n),{...base('g2','link-guarantor'),account:'u1',guarantor:'g1'});
+ const before=dayView(b,date);commit(b,convert());
+ const a=b.account('u1','2026-12'),l=b.account('l2','2026-12');
+ assert.equal(a.original,100000n);assert.equal(a.status,'converted');assert.equal(a.convertedTo,'l2');assert.equal(a.principal,0n);assert.equal(a.guarantors.length,1);
+ assert.equal(l.original,75000n);assert.equal(l.principal,75000n);assert.equal(l.convertedFrom,'u1');assert.equal(l.customer,a.customer);assert.equal(l.guarantors.length,0);
+ const after=dayView(b,date);assert.equal(after.net,before.net);assert.equal(after.incoming,before.incoming);assert.equal(after.outgoing,before.outgoing);
+ assert.equal(after.rows.filter(r=>r.category==='udhaari-convert').length,1);
+ for(const account of ['u1','l2'])assert.equal(passbook(b,account,date,date,{part:'principal'}).rows.filter(r=>r.id==='conv').length,1);
+ assert.equal(monthNotes(b,'2026-12').buckets.udhaari.filter(r=>r.id==='conv').length,1);
+ assert.match(activityCsv(after),/"u1","udhaari-convert",0.00,0.00,0.00,"l2"/);
+ assert.throws(()=>receiptPreview(b,'conv'),/RECEIPT_NOT_PAYMENT/);
+ assert.equal(b.accounts('2026-12',{status:'converted'}).length,1);
+ assert.throws(()=>commit(b,lifecycle('re','reopen-account','u1')),/BUSINESS_STATUS/);
+ assert.throws(()=>commit(b,ud('top','u1','topup',1n)),/BUSINESS_ACCOUNT_INACTIVE/);
+ assert.deepEqual(BusinessLedger.restore(owner,b.snapshot()).customer360('c1','2026-12'),b.customer360('c1','2026-12'));
+});
+test('conversion blocks outstanding promises, bad binding, wrong account and partial without mutation',()=>{
+ const b=seed();commit(b,ud('u','u1','open',75000n),{...promise('p1','p'),account:'u1'});const before=b.snapshot();
+ assert.throws(()=>commit(b,convert()),/BUSINESS_PENDING_PROMISE/);assert.deepEqual(b.snapshot(),before);
+ commit(b,{...base('cancel','promise-cancel'),promise:'p'});const ready=b.snapshot();
+ assert.throws(()=>commit(b,convert('bad-conv',1n)),/CONVERSION_CONFLICT/);
+ assert.throws(()=>commit(b,convert('bad-conv',75000n,'l1')),/BUSINESS_ACCOUNT_TYPE/);
+ assert.throws(()=>commit(b,convert('bad-conv',75000n,'u1','l1')),/BUSINESS_ACCOUNT_EXISTS/);
+ assert.throws(()=>commit(b,finance('conv','convert-udhaari',convert().event)),/BUSINESS_ACCOUNT_LINK_REQUIRED/);
+ assert.deepEqual(b.snapshot(),ready);
+ commit(b,convert());assert.equal(b.commit([convert()],0n).duplicates,1);
+});
+test('correction review preserves exact original receipt, shows later account events and locked source, no write',()=>{
+ const b=seed();commit(b,finance('a','assess',{loan:'l1'}),payment('p',10000n,0n,[{month:'2026-12',amount:10000n}],null),payment('p2',10000n,0n,[{month:'2026-12',amount:10000n}],null),finance('lock','lock',{through:'2026-12'},'2027-01-01'));
+ const log=b.snapshot(),r=receiptCorrectionPreview(b,'p');
+ assert.equal(r.receipt.received,10000n);assert.equal(r.sourceMonthLocked,true);assert.equal(r.canCommit,false);assert.equal(r.laterAccountEvents[0].id,'p2');
+ assert.equal(r.originalPostings.reduce((s,p)=>s+p.debit-p.credit,0n),0n);assert.deepEqual(b.snapshot(),log);
+ assert.throws(()=>receiptCorrectionPreview(b,'a'),/RECEIPT_NOT_PAYMENT/);
 });

@@ -8,6 +8,7 @@ type Medium='cash'|'bank'|'upi';
 type EventBase=Readonly<{id:string;date:string}>;
 export type FinancialEvent=EventBase & Readonly<
  {kind:'open-loan';loan:string;principal:bigint;terms:Terms;medium:Medium;compoundEnabled:boolean}|
+ {kind:'convert-udhaari';source:string;loan:string;amount:bigint;terms:Terms;compoundEnabled:boolean}|
  {kind:'terms';loan:string;effectiveMonth:string;terms:Terms}|
  {kind:'assess';loan:string}|
  {kind:'collect';loan:string;command:Command;effectiveMonth:string|null}|
@@ -56,6 +57,7 @@ function unpack(wire:string):FinancialEvent{
   const terms=(t:Terms)=>exact(t,['rate','period','method','flatBase','fixedMonthly']);
   switch(e.kind){
     case 'open-loan':exact(e,[...base,'loan','principal','terms','medium','compoundEnabled']);terms(e.terms);break;
+    case 'convert-udhaari':exact(e,[...base,'source','loan','amount','terms','compoundEnabled']);terms(e.terms);break;
     case 'terms':exact(e,[...base,'loan','effectiveMonth','terms']);terms(e.terms);break;
     case 'assess':exact(e,[...base,'loan']);break;
     case 'collect':{
@@ -82,6 +84,7 @@ function unpack(wire:string):FinancialEvent{
 const manualChart:readonly Account[]=[{id:'cash',kind:'asset',liquid:true},{id:'bank',kind:'asset',liquid:true},{id:'capital',kind:'equity',liquid:false},{id:'expense',kind:'expense',liquid:false}];
 type Loan={timeline:PrincipalTimeline;ledger:CollectionLedger;assessed:Set<string>;effective:string;start:string};
 class Projection{
+  constructor(private readonly linkedConversion:boolean){}
   readonly loans=new Map<string,Loan>();readonly udhaari=new UdhaariLedger();readonly manual=new ManualAccountingBook(manualChart);
   readonly ids=new Map<string,string>();readonly journal:Entry[]=[];readonly catalog=new Map(manualChart.map(a=>[a.id,a]));
   readonly udIds=new Set<string>();last:string|null=null;locked:string|null=null;
@@ -111,6 +114,20 @@ class Projection{
         const timeline=new PrincipalTimeline(e.principal,ym,e.terms),ledger=new CollectionLedger(e.compoundEnabled);
         ledger.execute({id:key,date:e.date,kind:'disburse',amount:e.principal,medium:e.medium},0n);
         this.loans.set(loan,{timeline,ledger,assessed:new Set(),effective:ym,start:ym});this.#entry(ledger.entries().at(-1)!,loan);break;
+      }
+      case 'convert-udhaari':{
+        if(!this.linkedConversion)throw new Error('CONVERSION_REQUIRES_LINKED_LEDGER');
+        const source=id(e.source),loan=id(e.loan);
+        if(source===loan||this.loans.has(loan)||this.udIds.has(loan))throw new Error('CONVERSION_DESTINATION');
+        if(!this.udIds.has(source))throw new Error('ACCOUNT_STATE');
+        const timeline=new PrincipalTimeline(e.amount,ym,e.terms),ledger=new CollectionLedger(e.compoundEnabled);
+        this.udhaari.execute({id:key,date:e.date,kind:'convert',account:source,destination:loan,amount:e.amount},this.udhaari.revision);
+        ledger.execute({id:key,date:e.date,kind:'conversion-open',amount:e.amount},0n);
+        this.loans.set(loan,{timeline,ledger,assessed:new Set(),effective:ym,start:ym});
+        // एकच global journal: उधारी asset कमी, कर्ज principal वाढ; रोख हालचाल नाही.
+        const entry=this.udhaari.entries().at(-1)!;
+        this.#entry({...entry,postings:entry.postings.map(p=>({...p,account:p.account==='loan:'+loan?'L:'+loan+':principal':p.account}))});
+        break;
       }
       case 'terms':{
         const l=this.#loan(e.loan);this.#effective(l,e.effectiveMonth,ym);
@@ -160,13 +177,18 @@ class Projection{
 }
 // संपूर्ण batch स्वतंत्र projection मध्ये replay; त्रुटी आल्यास मूळ state अजिबात बदलत नाही.
 export class UnifiedLedger{
-  #state=new Projection();#log:string[]=[];
+  #state:Projection;#log:string[]=[];
+  // जुने स्वतंत्र streams हे feature स्वीकारणार नाहीत; linked BusinessLedger स्पष्ट opt-in करतो.
+  constructor(private readonly linkedConversion=false){
+    if(typeof linkedConversion!=='boolean')throw new RangeError('CONVERSION_OPT_IN');
+    this.#state=new Projection(linkedConversion);
+  }
   get revision(){return BigInt(this.#log.length);}
-  static restore(log:readonly string[]):UnifiedLedger{if(!Array.isArray(log)||log.length>MAX_EVENTS)throw new RangeError('EVENT_LIMIT');const l=new UnifiedLedger();const s=new Projection();for(const w of log){if(!s.apply(w))throw new Error('DUPLICATE_LOG');}s.reconcile();l.#state=s;l.#log=[...log];return l;}
+  static restore(log:readonly string[],linkedConversion=false):UnifiedLedger{if(!Array.isArray(log)||log.length>MAX_EVENTS)throw new RangeError('EVENT_LIMIT');const l=new UnifiedLedger(linkedConversion);const s=new Projection(linkedConversion);for(const w of log){if(!s.apply(w))throw new Error('DUPLICATE_LOG');}s.reconcile();l.#state=s;l.#log=[...log];return l;}
   commit(events:readonly FinancialEvent[],expected:bigint){
     if(!Array.isArray(events)||events.length<1||events.length>MAX_BATCH)throw new RangeError('BATCH_LIMIT');
     if(typeof expected!=='bigint'||expected<0n)throw new RangeError('REVISION');
-    const wires=Array.from(events,pack);const s=new Projection();for(const w of this.#log)s.apply(w);
+    const wires=Array.from(events,pack);const s=new Projection(this.linkedConversion);for(const w of this.#log)s.apply(w);
     const added:string[]=[];for(const w of wires){if(s.apply(w))added.push(w);}
     if(added.length&&expected!==this.revision)throw new Error('VERSION_CONFLICT');
     s.reconcile();this.#state=s;this.#log=[...this.#log,...added];return Object.freeze({posted:added.length,duplicates:wires.length-added.length,revision:this.revision});

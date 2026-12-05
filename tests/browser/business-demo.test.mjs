@@ -37,9 +37,20 @@ test('mobile four-tab demo, real ledger amounts, promise reschedule and receipt'
 test('desktop customer filter, no result, and month switch preserves distinct account values',async t=>{
  const page=await browser.newPage({viewport:{width:1280,height:840}});t.after(()=>page.close());
  await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});assert.match(await page.locator('#summary').textContent(),/45000\.00/);
- await page.locator('#query').evaluate(n=>{n.value='Meera';n.dispatchEvent(new Event('input'));});assert.match(await page.locator('#summary').textContent(),/20000\.00/);
+ await page.locator('#query').evaluate(n=>{n.value='Meera';n.dispatchEvent(new Event('input'));});assert.match(await page.locator('#summary').textContent(),/21000\.00/);
  await page.locator('#query').evaluate(n=>{n.value='notfound';n.dispatchEvent(new Event('input'));});assert.match(await page.locator('#panel').textContent(),/निवडा/);
  await page.locator('#query').evaluate(n=>{n.value='';n.dispatchEvent(new Event('input'));});await page.locator('#customer').evaluate(n=>{n.value='C1';n.dispatchEvent(new Event('change'));});
  await page.locator('#month').evaluate(n=>{n.value='2027-01';n.dispatchEvent(new Event('change'));});await page.getByRole('button',{name:'मुद्दल / दर'}).click();
  assert.match(await page.locator('#panel').textContent(),/4500\.00/);
+});
+test('sample conversion preview and confirmation preserves original total and links both accounts',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);
+ await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ await page.locator('#customer').evaluate(n=>{n.value='C2';n.dispatchEvent(new Event('change'));});
+ const before=await page.locator('#summary').textContent();
+ await page.getByRole('button',{name:'Conversion preview'}).click();
+ await page.getByRole('button',{name:'नमुना Conversion निश्चित करा'}).click();
+ assert.match(await page.locator('#panel').textContent(),/converted/);
+ assert.equal(await page.locator('#summary').textContent(),before);
+ assert.equal(await page.getByRole('button',{name:'Conversion preview'}).count(),0);
 });

@@ -34,6 +34,7 @@ function checked(c,owner){
   switch(c.kind){
     case 'profile':case 'finance':exact(c,[...common,'event']);break;
     case 'open-account':exact(c,[...common,'customer','label','event']);id(c.customer);text(c.label,200);break;
+    case 'convert-account':exact(c,[...common,'label','event']);text(c.label,200);break;
     case 'rename-account':exact(c,[...common,'account','label']);id(c.account);text(c.label,200);break;
     case 'close-account':case 'reopen-account':case 'recycle-account':case 'restore-account':exact(c,[...common,'account']);id(c.account);break;
     case 'link-guarantor':case 'unlink-guarantor':exact(c,[...common,'account','guarantor']);id(c.account);id(c.guarantor);break;
@@ -45,7 +46,7 @@ function checked(c,owner){
   return c;
 }
 class Projection{
-  constructor(owner){this.owner=owner;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger();this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.events=new Map();this.last='';this.locked='';}
+  constructor(owner){this.owner=owner;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger(true);this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.events=new Map();this.last='';this.locked='';}
   account(key){const a=this.accounts.get(id(key));if(!a)throw new Error('BUSINESS_ACCOUNT_UNKNOWN');return a;}
   active(key){const a=this.account(key);if(a.status!=='active')throw new Error('BUSINESS_ACCOUNT_INACTIVE');return a;}
   balance(a,ym){
@@ -71,9 +72,21 @@ class Projection{
         this.accounts.set(key,Object.freeze({id:key,customer:c.customer,label:c.label,type,status:'active',opened:c.date,original:type==='loan'?e.principal:e.command.amount}));
         break;
       }
+      case 'convert-account':{
+        const e=c.event;if(e.kind!=='convert-udhaari')throw new Error('BUSINESS_CONVERSION_KIND');
+        const a=this.active(e.source),key=id(e.loan);
+        if(a.type!=='udhaari')throw new Error('BUSINESS_ACCOUNT_TYPE');
+        if(this.accounts.has(key))throw new Error('BUSINESS_ACCOUNT_EXISTS');
+        if([...this.promises.values()].some(p=>p.account===a.id&&p.status==='pending'))throw new Error('BUSINESS_PENDING_PROMISE');
+        this.finance.commit([e],this.finance.revision);
+        // मूळ खाते व जामीनदारांचा इतिहास कायम; नवीन जामीनदारी आपोआप गृहीत धरू नका.
+        this.accounts.set(a.id,Object.freeze({...a,status:'converted',convertedTo:key,convertedOn:c.date}));
+        this.accounts.set(key,Object.freeze({id:key,customer:a.customer,label:c.label,type:'loan',status:'active',opened:c.date,original:e.amount,convertedFrom:a.id}));
+        break;
+      }
       case 'finance':{
         const e=c.event;
-        if(e.kind==='open-loan'||(e.kind==='udhaari'&&e.command?.kind==='open'))throw new Error('BUSINESS_ACCOUNT_LINK_REQUIRED');
+        if(e.kind==='open-loan'||e.kind==='convert-udhaari'||(e.kind==='udhaari'&&e.command?.kind==='open'))throw new Error('BUSINESS_ACCOUNT_LINK_REQUIRED');
         if(['terms','assess','collect'].includes(e.kind)){if(this.active(e.loan).type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');}
         if(e.kind==='udhaari'){if(this.active(e.command.account).type!=='udhaari')throw new Error('BUSINESS_ACCOUNT_TYPE');}
         this.finance.commit([e],this.finance.revision);
@@ -121,6 +134,10 @@ class Projection{
     if(!financial.ok||!directory.ok)throw new Error('BUSINESS_RECONCILIATION');
     for(const a of this.accounts.values()){
       if(this.directory.get(a.customer)?.role!=='customer')throw new Error('BUSINESS_RECONCILIATION');
+      if(a.status==='converted'){
+        const target=this.accounts.get(a.convertedTo),v=this.finance.udhaari(a.id);
+        if(a.type!=='udhaari'||target?.type!=='loan'||target.customer!==a.customer||target.convertedFrom!==a.id||v?.destination!==target.id||v.converted!==target.original)throw new Error('BUSINESS_RECONCILIATION');
+      }
       const b=this.balance(a,this.last.slice(0,7));if(a.status!=='active'&&(b.principal!==0n||b.due!==0n||b.wallet!==0n))throw new Error('BUSINESS_RECONCILIATION');
     }
     for(const [key,ids] of this.guarantees){if(!this.accounts.has(key)||[...ids].some(g=>this.directory.get(g)?.role!=='guarantor'))throw new Error('BUSINESS_RECONCILIATION');}
@@ -164,7 +181,7 @@ export class BusinessLedger{
   }
   accounts(ym,{customer,status='all',type='all',query=''}={}){
     month(ym);if(customer!==undefined&&this.#p.directory.get(customer)?.role!=='customer')throw new Error('BUSINESS_CUSTOMER_REQUIRED');
-    if(!['all','active','closed','recycled'].includes(status)||!['all','loan','udhaari'].includes(type))throw new Error('BUSINESS_FILTER');
+    if(!['all','active','closed','recycled','converted'].includes(status)||!['all','loan','udhaari'].includes(type))throw new Error('BUSINESS_FILTER');
     const q=text(query,200).trim().toLowerCase(),matches=new Set(this.#p.directory.search({query}).map(p=>p.id));
     return Object.freeze([...this.#p.accounts.values()].filter(a=>(customer===undefined||a.customer===customer)&&(status==='all'||a.status===status)&&
       (type==='all'||type===a.type)&&(!q||matches.has(a.customer)||a.label.toLowerCase().includes(q))).sort((a,b)=>a.id.localeCompare(b.id,'en')).map(a=>this.account(a.id,ym)));

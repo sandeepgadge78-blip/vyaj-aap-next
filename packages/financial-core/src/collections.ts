@@ -6,7 +6,7 @@ type Allocation = Readonly<{month:string; amount:bigint}>;
 type Split = Readonly<{dues:readonly Allocation[]; principal:bigint}>;
 export type Command = Readonly<{id:string; date:string} & (
   {kind:'disburse'|'refund'; amount:bigint; medium:Medium} |
-  {kind:'accrue'; amount:bigint} |
+  {kind:'accrue'|'conversion-open'; amount:bigint} |
   {kind:'payment'; amount:bigint; medium:Medium; split:Split; advance:bigint} |
   {kind:'apply'; amount:bigint; split:Split} |
   {kind:'compound'}
@@ -28,7 +28,7 @@ function checked(c:Command):Command {
   calendarDay(date);
   switch(kind){
     case 'disburse': case 'refund': return Object.freeze({id,date,kind,amount:positive(c.amount),medium:medium(c.medium)});
-    case 'accrue': return Object.freeze({id,date,kind,amount:positive(c.amount)});
+    case 'conversion-open': case 'accrue': return Object.freeze({id,date,kind,amount:positive(c.amount)});
     case 'payment': return Object.freeze({id,date,kind,amount:positive(c.amount),medium:medium(c.medium),split:normalizeSplit(c.split),advance:nonnegative(c.advance)});
     case 'apply': return Object.freeze({id,date,kind,amount:positive(c.amount),split:normalizeSplit(c.split)});
     case 'compound': return Object.freeze({id,date,kind});
@@ -79,6 +79,8 @@ export class CollectionLedger {
       post('interest',0n,total);post('principal',0n,s.principal);return money(total+s.principal);
     };
     switch(c.kind){
+      // फक्त नवीन कर्जात noncash opening; बाहेरील integrated command म्हणून निषिद्ध.
+      case 'conversion-open':if(this.#revision!==0n)throw new Error('CONVERSION_OPEN_STATE');post('principal',c.amount,0n);post('conversion-source',0n,c.amount);break;
       case 'disburse':post('principal',c.amount,0n);post(fund(c.medium),0n,c.amount);break;
       case 'accrue':if(next.has(ym))throw new Error('ACCRUAL_EXISTS');next.set(ym,c.amount);post('interest',c.amount,0n);post('income',0n,c.amount);break;
       case 'payment':if(money(allocate(c.split)+c.advance)!==c.amount)throw new Error('ALLOCATION_MISMATCH');post(fund(c.medium),c.amount,0n);post('wallet',0n,c.advance);break;

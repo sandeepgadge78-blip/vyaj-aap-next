@@ -19,9 +19,10 @@ async function open(f,suffix='a',bytes=f.data.bytes){
   const permit=(action,digest)=>gate.authorizeCritical(session,action,digest,'123456');
   globalThis.app={
    initialize:()=>service.initialize(),inspect:()=>service.inspectRecovery(),lock:()=>gate.lock(),close:()=>service.close(),
-   async commit(events,rev,anchor,approved=true){const copy=events.map(e=>e.kind==='open-account'&&e.event.kind==='open-loan'?{...e,event:{...e.event,terms:{...e.event.terms,rate:parseRate('10')}}}:e);
+   async commit(events,rev,anchor,approved=true){const copy=events.map(e=>((e.kind==='open-account'&&e.event.kind==='open-loan')||e.kind==='convert-account')?{...e,event:{...e.event,terms:{...e.event.terms,rate:parseRate('10')}}}:e);
     plan=await service.prepareCommit(copy,rev,anchor);return plan.commit(plan.action&&approved?await permit(plan.action,plan.digest):{});},
    customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
+   correction:(anchor,id)=>service.correctionPreview(anchor,id),
    recover:async (anchor,approved)=>service.resumeRecovery(anchor,approved?await permit('restore',anchor):{}),
    async export(secret,anchor,approved=true){backup=await service.prepareBackup(secret,anchor);const blob=backup.download(approved?await permit('export',backup.digest):{});return [...new Uint8Array(await blob.arrayBuffer())];},
    async restore(bytes,secret,approved=true){restore=await service.previewRestore(new Blob([Uint8Array.from(bytes)]),secret);return restore.apply(approved?await permit('restore',restore.digest):{});},
@@ -85,4 +86,18 @@ test('account close, recycle, restore and reopen require separate PIN approvals'
   a=await f.call(p,'commit',[c],a.revision,a.anchor,true);
  }
  assert.equal((await f.call(p,'customer',a.anchor)).data.accounts[0].status,'active');
+});
+test('conversion PIN, encrypted restore and correction preview preserve cash and customer links',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize');
+ const u={owner,id:'u',date,kind:'open-account',customer:'c',label:'demo udhaari',event:{id:'u',date,kind:'udhaari',command:{id:'u',date,kind:'open',account:'u1',amount:10000n,medium:'cash'}}};
+ const r={owner,id:'r',date,kind:'finance',event:{id:'r',date,kind:'udhaari',command:{id:'r',date,kind:'repay',account:'u1',amount:1000n,medium:'cash'}}};
+ const a=await f.call(p,'commit',[profile,u,r],0n,i.anchor);
+ const c={owner,id:'conv',date,kind:'convert-account',label:'demo conversion',event:{id:'conv',date,kind:'convert-udhaari',source:'u1',loan:'l2',amount:9000n,terms:loan.event.terms,compoundEnabled:false}};
+ await assert.rejects(f.call(p,'commit',[c],a.revision,a.anchor,false),/CRITICAL_DENIED/);
+ const b=await f.call(p,'commit',[c],a.revision,a.anchor);
+ const v=await f.call(p,'customer',b.anchor);assert.equal(v.data.accounts.find(x=>x.id==='u1').status,'converted');assert.equal(v.data.accounts.find(x=>x.id==='l2').principal,9000n);
+ const d=await f.call(p,'day',b.anchor);assert.equal(d.data.outgoing,10000n);assert.equal(d.data.incoming,1000n);
+ const review=await f.call(p,'correction',b.anchor,'r');assert.equal(review.data.canCommit,false);assert.equal(review.data.laterAccountEvents[0].id,'conv');
+ const secret='ac'.repeat(32),file=await f.call(p,'export',secret,b.anchor),q=await open(f,'conv',Array(32).fill(7));
+ const restored=await f.call(q,'restore',file,secret);assert.deepEqual((await f.call(q,'customer',restored.anchor)).data,v.data);
 });

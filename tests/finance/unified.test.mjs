@@ -36,3 +36,31 @@ test('combined balance overflow rejects whole batch',()=>{const l=new UnifiedLed
 test('bounded batch and replay workload, 128 payment requests and retries',()=>{const l=book();for(let b=0;b<2;b++){const events=Array.from({length:64},(_,i)=>pay('p'+(b*64+i),1n,0n,[due(1n)]));assert.equal(commit(l,...events).posted,64);assert.equal(l.commit(events,0n).duplicates,64);}assert.equal(l.loan('a','2026-12').due,p('6500')-128n);assert.equal(l.reconcile().ok,true);assert.throws(()=>l.commit(new Array(65).fill(open()),l.revision),/BATCH_LIMIT/);});
 test('future rate change preserves assessed month and derives new accrual',()=>{const l=book();commit(l,{id:'rate',date:later,kind:'terms',loan:'a',effectiveMonth:'2027-01',terms:t('5')});assert.equal(l.loan('a','2026-12').month.interest,p('6500'));commit(l,assess('jan','a','2027-01-01'));assert.equal(l.loan('a','2027-01').due,p('9750'));assert.equal(l.reconcile().ok,true);});
 test('reject unknown event fields, nested fields and invalid duplicate revision',()=>{const l=book();assert.throws(()=>commit(l,{...ud('u','open',100n),secret:'not-for-log'}),/EVENT_FIELDS/);const x=pay('p',1n,0n,[due(1n)]);x.command.split.dues[0].extra='unknown';assert.throws(()=>commit(l,x),/EVENT_FIELDS/);assert.throws(()=>l.commit([open()],0),/REVISION/);assert.equal(l.revision,2n);});
+const conversion=(id='conv',amount=75000n,source='u',loan='b',date=later)=>({id,date,kind:'convert-udhaari',source,loan,amount,terms:t(),compoundEnabled:false});
+test('full udhaari conversion creates exact noncash principal once, and supports later collection',()=>{
+ const l=new UnifiedLedger(true);commit(l,ud('u','open',100000n),ud('r','repay',25000n));
+ const before=l.report(day,later),event=conversion();commit(l,event);
+ assert.equal(l.udhaari('u').outstanding,0n);assert.equal(l.udhaari('u').converted,75000n);
+ assert.equal(l.loan('b','2026-12').actualPrincipal,75000n);
+ assert.equal(l.loan('b','2026-12').month.interest,7500n);
+ assert.equal(l.report(day,later).netLiquid,before.netLiquid);
+ assert.deepEqual(l.entries().at(-1).postings,[{account:'L:b:principal',debit:75000n,credit:0n},{account:'ud:u',debit:0n,credit:75000n}]);
+ assert.equal(l.commit([event],0n).duplicates,1);
+ commit(l,assess('interest','b',later),collect('payment','payment',{amount:7500n,medium:'bank',split:{dues:[due(7500n)],principal:0n},advance:0n},null,'b',later));
+ assert.equal(l.loan('b','2026-12').due,0n);assert.equal(l.reconcile().ok,true);
+ assert.throws(()=>UnifiedLedger.restore(l.snapshot()),/CONVERSION_REQUIRES_LINKED_LEDGER/);
+ const r=UnifiedLedger.restore(l.snapshot(),true);assert.deepEqual(r.report(day,later),l.report(day,later));assert.deepEqual(r.loan('b','2026-12'),l.loan('b','2026-12'));
+});
+test('conversion rejects partial, zero, collisions, same account, stale, invalid source, forged opening and locked period atomically',()=>{
+ const l=new UnifiedLedger(true);commit(l,open(),assess(),ud('u','open',75000n),ud('other','open',1n,'other'));const before=l.snapshot();
+ for(const e of [conversion('c',74999n),conversion('c',0n),conversion('c',75000n,'u','a'),conversion('c',75000n,'u','other'),conversion('c',75000n,'u','u'),conversion('c',75000n,'missing'),collect('f','conversion-open',{amount:1n})])assert.throws(()=>commit(l,e));
+ assert.throws(()=>l.commit([conversion()],0n),/VERSION_CONFLICT/);assert.deepEqual(l.snapshot(),before);
+ commit(l,{id:'lock2',date:'2027-01-01',kind:'lock',through:'2026-12'});
+ assert.throws(()=>commit(l,conversion()),/DATE_ORDER|MONTH_LOCKED/);assert.equal(l.udhaari('u').outstanding,75000n);
+ commit(l,conversion('new',75000n,'u','b','2027-01-01'));assert.throws(()=>commit(l,ud('again','topup',1n,'u','2027-01-01')),/ACCOUNT_CONVERTED/);
+});
+
+test('raw financial stream cannot bypass linked-account conversion opt-in',()=>{
+ const l=new UnifiedLedger();commit(l,ud('u','open',75000n));const before=l.snapshot();
+ assert.throws(()=>commit(l,conversion()),/CONVERSION_REQUIRES_LINKED_LEDGER/);assert.deepEqual(l.snapshot(),before);
+});
