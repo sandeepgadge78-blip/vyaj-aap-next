@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {copyFileSync,linkSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -14,9 +14,11 @@ import {CheckpointRecoveryJournal} from '../../packages/data/src/recovery-journa
 import {openNodeFinancialService} from '../../packages/data/src/node-financial-service.mjs';
 import {demoEvent,openDemoLedger} from './fixtures/recovery-process.mjs';
 
-function directory(t){
+const dirs=[];
+after(()=>{for(const dir of dirs)rmSync(dir,{recursive:true,force:true});});
+function directory(){
   const dir=mkdtempSync(join(tmpdir(),'vyaj-05j-'));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  dirs.push(dir);
   return dir;
 }
 async function fixture(t){
@@ -31,7 +33,12 @@ async function fixture(t){
       input:JSON.stringify({dir,hex:bytes.toString('hex'),point,anchor}),encoding:'utf8',timeout:15000
     });
     assert.ifError(child.error);
-    assert.equal(child.signal,'SIGKILL',child.stderr);
+    if(process.platform==='win32'){
+      assert.equal(child.status,1,child.stderr);
+      assert.equal(child.stderr,'');
+    }else{
+      assert.equal(child.signal,'SIGKILL',child.stderr);
+    }
   }
   return {dir,bytes,open,crash};
 }

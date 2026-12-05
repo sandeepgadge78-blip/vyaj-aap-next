@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
@@ -8,7 +8,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {EncryptedTransactionStore} from '../../packages/data/src/encrypted-store.mjs';
 import {SqliteTransactionStore} from '../../packages/data/src/sqlite-store.mjs';
 const event=(id,amount=100n)=>({id,date:'2026-12-05',kind:'manual',entry:{id,date:'2026-12-05',postings:[{account:'cash',debit:amount,credit:0n},{account:'capital',debit:0n,credit:amount}]}});
-function fixture(t){const dir=mkdtempSync(join(tmpdir(),'vyaj-encrypted-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));return join(dir,'ledger.db');}
+const dirs=[];
+after(()=>{for(const dir of dirs)rmSync(dir,{recursive:true,force:true});});
+function fixture(){const dir=mkdtempSync(join(tmpdir(),'vyaj-encrypted-'));dirs.push(dir);return join(dir,'ledger.db');}
 function open(t,path,key,owner='demo'){const s=new EncryptedTransactionStore(path,owner,key);t.after(()=>s.close());return s;}
 function raw(t,path){const d=new DatabaseSync(path);t.after(()=>d.close());return d;}
 function ready(t){const path=fixture(t),key=randomBytes(32),s=open(t,path,key);const initial=s.initialize();return {path,key,s,initial};}

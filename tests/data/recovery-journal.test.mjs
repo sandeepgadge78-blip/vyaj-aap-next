@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -10,8 +10,10 @@ import {sealCheckpoint,openCheckpoint,sameCheckpoint} from '../../packages/data/
 import {CheckpointRecoveryJournal} from '../../packages/data/src/recovery-journal.mjs';
 const keygen=()=>crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
 const event=(id,n=100n)=>({id,date:'2026-12-05',kind:'manual',entry:{id,date:'2026-12-05',postings:[{account:'cash',debit:n,credit:0n},{account:'capital',debit:0n,credit:n}]}});
+const dirs=[];
+after(()=>{for(const dir of dirs)rmSync(dir,{recursive:true,force:true});});
 async function fixture(t){
-  const dir=mkdtempSync(join(tmpdir(),'vyaj-recovery-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'anchor.db'),key=await keygen();
+  const dir=mkdtempSync(join(tmpdir(),'vyaj-recovery-'));dirs.push(dir);const path=join(dir,'anchor.db'),key=await keygen();
   const open=()=>{const j=new CheckpointRecoveryJournal(path,'demo','ledger');t.after(()=>j.close());return j;};
   const j=open(),l=new UnifiedLedger(),seal=log=>sealCheckpoint('demo','ledger',log,key),empty=await seal([]);
   l.commit([event('synthetic-private')],0n);const one=await seal(l.snapshot());l.commit([event('b',200n)],1n);const two=await seal(l.snapshot());

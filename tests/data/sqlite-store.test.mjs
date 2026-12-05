@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -7,7 +7,9 @@ import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {SqliteTransactionStore} from '../../packages/data/src/sqlite-store.mjs';
 const event=(id,amount=100n)=>({id,date:'2026-12-05',kind:'manual',entry:{id,date:'2026-12-05',postings:[{account:'cash',debit:amount,credit:0n},{account:'capital',debit:0n,credit:amount}]}});
-function fixture(t){const dir=mkdtempSync(join(tmpdir(),'vyaj-synthetic-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));return join(dir,'ledger.db');}
+const dirs=[];
+after(()=>{for(const dir of dirs)rmSync(dir,{recursive:true,force:true});});
+function fixture(){const dir=mkdtempSync(join(tmpdir(),'vyaj-synthetic-'));dirs.push(dir);return join(dir,'ledger.db');}
 function store(t,path){const s=new SqliteTransactionStore(path);t.after(()=>s.close());return s;}
 function raw(t,path){const d=new DatabaseSync(path);t.after(()=>d.close());return d;}
 test('durable commit and restart replay with pending outbox',t=>{const path=fixture(t),s=store(t,path);s.commit('demo',[event('a'),event('b',200n)],0n);const before=s.load('demo').snapshot();s.close();const r=store(t,path);assert.deepEqual(r.load('demo').snapshot(),before);assert.equal(r.load('demo').revision,2n);assert.deepEqual(r.pending('demo').map(x=>x.seq),[1,2]);assert.equal(r.load('demo').report('2026-12-05','2026-12-05').netLiquid,300n);});

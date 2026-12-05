@@ -1,0 +1,9 @@
+{
+  "name": "vyaj-aap-next",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:finance": "node --test tests/finance/*.test.mjs",
+    "test:data": "node --test tests/data/*.test.mjs"
+  }
+}
