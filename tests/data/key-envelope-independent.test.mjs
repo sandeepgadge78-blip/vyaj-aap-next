@@ -1,0 +1,13 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createKeyEnvelope,unlockPassword,unlockRecovery,rewrapCredentials} from '../../packages/security/src/key-envelope.mjs';
+import {randomBytes} from 'node:crypto';
+const pass='synthetic-test-passphrase-only';
+const a=createKeyEnvelope('demo',pass);
+test('password unwrap',()=>assert.deepEqual(unlockPassword('demo',a.envelope,pass),a.dataKey));
+test('recovery unwrap',()=>assert.deepEqual(unlockRecovery('demo',a.envelope,a.recoveryKey),a.dataKey));
+test('wrong passphrase rejected',()=>assert.throws(()=>unlockPassword('demo',a.envelope,'synthetic-wrong-password')));
+test('wrong recovery rejected',()=>assert.throws(()=>unlockRecovery('demo',a.envelope,randomBytes(32))));
+test('owner binding and tag tamper',()=>{assert.throws(()=>unlockRecovery('other',a.envelope,a.recoveryKey));const changed=structuredClone(a.envelope);changed.recovery.tag=(changed.recovery.tag[0]==='0'?'1':'0')+changed.recovery.tag.slice(1);assert.throws(()=>unlockRecovery('demo',changed,a.recoveryKey));});
+test('credential rewrap retains data key and rotates recovery',()=>{const b=rewrapCredentials('demo',a.envelope,{mode:'recovery',value:a.recoveryKey},'new-synthetic-test-passphrase');assert.deepEqual(unlockPassword('demo',b.envelope,'new-synthetic-test-passphrase'),a.dataKey);assert.deepEqual(unlockRecovery('demo',b.envelope,b.recoveryKey),a.dataKey);assert.throws(()=>unlockRecovery('demo',b.envelope,a.recoveryKey));});
+test('old envelope still unlocks after rewrap',()=>assert.deepEqual(unlockRecovery('demo',a.envelope,a.recoveryKey),a.dataKey));
