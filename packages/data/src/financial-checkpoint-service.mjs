@@ -28,7 +28,13 @@ export class FinancialCheckpointService{
   }
   async #read(anchor){
     const row=await this.#stored();
-    if(this.#journal&&(await this.#inspect(row)).status!=='confirmed')throw new Error('RECOVERY_PENDING');
+    if(this.#journal){
+      const {status}=await this.#inspect(row);
+      if(status==='legacy'){
+        await this.#journal.enrollLegacy(row,this.#key,anchorRequired(anchor),()=>this.#guard());
+        this.#guard();
+      }else if(status!=='confirmed')throw new Error('RECOVERY_PENDING');
+    }
     const state=await openCheckpoint(row,this.#owner,this.#stream,this.#key,anchorRequired(anchor));
     this.#guard();
     return {row,state,ledger:this.#replay(state.log)};
@@ -51,8 +57,9 @@ export class FinancialCheckpointService{
     const row=await sealCheckpoint(this.#owner,this.#stream,[],this.#key);
     const anchor=await checkpointAnchor(row);
     this.#guard();
-    if(this.#journal?.isEnrolled())throw new Error('JOURNAL_EXISTS');
-    await this.#port.initialize(row);
+    if(this.#journal&&await this.#journal.isEnrolled())throw new Error('JOURNAL_EXISTS');
+    this.#guard();
+    await this.#port.initialize(row,()=>this.#guard());
     this.#afterWrite();
     if(this.#journal){
       const stored=await this.#readBack(row);
@@ -82,7 +89,7 @@ export class FinancialCheckpointService{
     this.#gate.consumeCritical(this.#session,permit,'restore',anchor);
     // आधीच साठवलेली नोंद पुन्हा लिहिणे टाळा.
     if(state.status==='awaiting-write'){
-      await this.#port.replace(row,state.candidate);
+      await this.#port.replace(row,state.candidate,()=>this.#guard());
       this.#afterWrite();
       return this.#confirm(state.candidate);
     }
@@ -103,7 +110,7 @@ export class FinancialCheckpointService{
       await this.#journal.stage(row,sealed,this.#key,()=>this.#guard());
       this.#afterWrite();
     }
-    await this.#port.replace(row,sealed);
+    await this.#port.replace(row,sealed,()=>this.#guard());
     this.#afterWrite();
     if(this.#journal)await this.#confirm(sealed);
     return Object.freeze({posted:result.posted,duplicates:result.duplicates,revision:result.revision,anchor});

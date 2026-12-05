@@ -1,20 +1,13 @@
 import {DatabaseSync} from 'node:sqlite';
-import {copyCheckpoint,openCheckpoint,checkReplacement} from './browser-checkpoint.mjs';
-import {UnifiedLedger} from '../../../dist/finance/unified.js';
-function id(v){if(typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v))throw new RangeError('ID');return v;}
+import {copyCheckpoint} from './browser-checkpoint.mjs';
+import {checkedCheckpoint,checkedAppend,classifyRecovery,recoveryId} from './recovery-validation.mjs';
 function anchor(v){if(typeof v!=='string'||!/^[a-f0-9]{64}$/.test(v))throw new Error('JOURNAL_FORMAT');return v;}
 function revision(v){if(!Number.isSafeInteger(v)||v<0||v>2000)throw new Error('JOURNAL_FORMAT');return v;}
-async function checked(row,owner,stream,key,expected){
-  const r=copyCheckpoint(row),state=await openCheckpoint(r,owner,stream,key,expected);
-  const ledger=UnifiedLedger.restore(state.log);
-  if(ledger.revision!==BigInt(r.revision)||ledger.reconcile().ok!==true)throw new Error('FINANCIAL_REPLAY');
-  return {row:r,log:state.log,anchor:state.anchor};
-}
 // स्वतंत्र synthetic recovery journal. ही file स्वतंत्रपणे विश्वासार्ह ठेवणे caller ची जबाबदारी आहे.
 export class CheckpointRecoveryJournal{
   #db;#owner;#stream;#closed=false;
   constructor(path,owner,stream){
-    this.#owner=id(owner);this.#stream=id(stream);
+    this.#owner=recoveryId(owner);this.#stream=recoveryId(stream);
     if(typeof path!=='string'||!path||path===':memory:')throw new RangeError('DURABLE_PATH');
     this.#db=new DatabaseSync(path);
     try{
@@ -42,29 +35,22 @@ export class CheckpointRecoveryJournal{
     return Boolean(this.#db.prepare('SELECT 1 FROM recovery_heads WHERE owner=? AND stream=?').get(this.#owner,this.#stream));
   }
   async enroll(empty,key,beforeWrite){
-    this.#open();const a=await checked(empty,this.#owner,this.#stream,key);if(a.row.revision!==0)throw new Error('INITIAL_REVISION');this.#open();
+    this.#open();const a=await checkedCheckpoint(empty,this.#owner,this.#stream,key);if(a.row.revision!==0)throw new Error('INITIAL_REVISION');this.#open();
     beforeWrite?.();
     const result=this.#db.prepare('INSERT INTO recovery_heads(owner,stream,rev,anchor) VALUES(?,?,0,?) ON CONFLICT(owner,stream) DO NOTHING').run(this.#owner,this.#stream,a.anchor);
     if(result.changes!==1)throw new Error('JOURNAL_EXISTS');return Object.freeze({revision:0,anchor:a.anchor});
   }
   async stage(previous,next,key,beforeWrite){
     const {head,pending}=this.#read();if(pending)throw new Error('RECOVERY_PENDING');
-    const a=await checked(previous,this.#owner,this.#stream,key,head.anchor);
-    const b=await checked(checkReplacement(a.row,next),this.#owner,this.#stream,key);
-    if(a.row.revision!==head.revision||b.row.revision-a.row.revision>64||!a.log.every((wire,i)=>wire===b.log[i]))throw new Error('NON_APPEND');
+    const b=await checkedAppend(head,previous,next,this.#owner,this.#stream,key);
     this.#open();beforeWrite?.();
     const result=this.#db.prepare('UPDATE recovery_heads SET next_rev=?,next_anchor=?,next_nonce=?,next_cipher=? WHERE owner=? AND stream=? AND rev=? AND anchor=? AND next_rev IS NULL').run(b.row.revision,b.anchor,b.row.nonce,b.row.ciphertext,this.#owner,this.#stream,head.revision,head.anchor);
     if(result.changes!==1)throw new Error('JOURNAL_CONFLICT');return Object.freeze({revision:b.row.revision,anchor:b.anchor});
   }
   async #inspect(observed,key){
-    const {head,pending}=this.#read();if(observed===null)throw new Error('CHECKPOINT_MISSING');
-    const a=await checked(observed,this.#owner,this.#stream,key);
-    if(pending){
-      const b=await checked(pending.row,this.#owner,this.#stream,key,pending.anchor);
-      if(a.anchor===pending.anchor&&a.row.revision===b.row.revision)return {head,pending,status:'candidate-observed'};
-      if(a.anchor===head.anchor&&a.row.revision===head.revision&&a.log.every((w,i)=>w===b.log[i]))return {head,pending,status:'awaiting-write'};
-    }else if(a.anchor===head.anchor&&a.row.revision===head.revision)return {head,pending,status:'confirmed'};
-    throw new Error('RECOVERY_CONFLICT');
+    const record=this.#read();
+    const status=await classifyRecovery(record,observed,this.#owner,this.#stream,key);
+    return {...record,status};
   }
   async inspect(observed,key){
     const s=await this.#inspect(observed,key);this.#open();return Object.freeze({status:s.status,head:s.head,pending:s.pending?Object.freeze({revision:s.pending.row.revision,anchor:s.pending.anchor}):null,candidate:s.status==='awaiting-write'?copyCheckpoint(s.pending.row):null});
