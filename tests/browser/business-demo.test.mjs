@@ -137,3 +137,28 @@ test('day/month activity navigation, filters, drill-down, CSV and privacy',async
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
  await page.locator('#privacy').click();assert.equal(await explorer.count(),0);assert.deepEqual(errors,[]);
 });
+test('profile create/edit, linked guarantor, sample account review and lifecycle guards',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ await page.getByRole('button',{name:'New sample customer'}).click();
+ await page.getByLabel('Profile name').fill('Synthetic new customer');await page.getByLabel('Profile mobile').fill('0000000003');await page.getByLabel('Company / Department').fill('Sample dept');await page.getByLabel('Profile note').evaluate(n=>{n.value='First line\nSecond line';n.dispatchEvent(new Event('input'));});assert.equal(await page.getByLabel('Profile note').inputValue(),'First line\nSecond line');
+ await page.getByRole('button',{name:'Save sample profile'}).click();
+ assert.equal(await page.locator('#customer option:checked').textContent(),'Synthetic new customer');
+ assert.match(await page.locator('#summary').textContent(),/₹0.00/);
+ await page.getByRole('button',{name:'New sample account'}).click();await page.getByLabel('Account label').fill('New test loan');
+ await page.getByLabel('Opening principal INR').fill('12345.67');await page.getByLabel('Opening rate %').fill('2.5');
+ await page.getByRole('button',{name:'Preview new account'}).click();assert.match(await page.locator('#summary').textContent(),/₹0.00/);
+ await page.getByRole('button',{name:'Confirm sample opening'}).click();assert.match(await page.locator('#summary').textContent(),/12345.67/);
+ const account=(await page.getByRole('button',{name:/^Guarantors account-/}).textContent()).slice('Guarantors '.length);
+ await page.getByRole('button',{name:'Guarantors '+account}).click();await page.getByRole('button',{name:'Link guarantor',exact:true}).click();assert.match(await page.locator('#panel').textContent(),/नमुना जामीनदार/);
+ await page.getByRole('button',{name:'Close account '+account}).click();assert.match(await page.locator('#message').textContent(),/BUSINESS_NONZERO/);
+ await page.getByRole('button',{name:'Rename '+account}).click();await page.getByLabel('New account label').fill('Renamed sample loan');await page.getByRole('button',{name:'Save account label'}).click();assert.match(await page.locator('#panel').textContent(),/Renamed sample loan/);
+ await page.getByRole('button',{name:'वायदे / संपर्क'}).click();await page.getByRole('button',{name:'Edit customer profile'}).click();
+ assert.equal(await page.getByLabel('Profile note').inputValue(),'First line\nSecond line');await page.getByLabel('Profile name').fill('Updated sample');await page.getByRole('button',{name:'Save sample profile'}).click();
+ assert.equal(await page.locator('#customer option:checked').textContent(),'Updated sample');assert.match(await page.locator('#summary').textContent(),/12345.67/);
+ await page.getByRole('button',{name:'New promise',exact:true}).click();await page.getByLabel('Promise due date').fill('2026-12-09');await page.getByLabel('Promise note').fill('Synthetic promise');
+ await page.getByRole('button',{name:'Save sample promise'}).click();await page.getByRole('button',{name:'+7 दिवस'}).click();assert.match(await page.locator('#panel').textContent(),/2026-12-16/);
+ await page.getByRole('button',{name:/^Cancel promise promise-/}).click();assert.match(await page.locator('#panel').textContent(),/cancelled/);
+ await page.getByRole('button',{name:'पुन्हा सुरू'}).click();assert.match(await page.locator('#panel').textContent(),/pending/);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);assert.deepEqual(errors,[]);
+});

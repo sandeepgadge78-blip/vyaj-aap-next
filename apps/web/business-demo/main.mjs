@@ -110,7 +110,7 @@ function renderNotice(){
  $('notice-content').append(reminders,history,drafts,messageHistory,closing,test);
 }
 function field(parent,caption,type,value,options){
- const label=el('label',caption),n=el(options?'select':'input');if(options){for(const [key,title] of options){const o=el('option',title);o.value=key;n.append(o);}}else n.type=type;
+ const label=el('label',caption),n=el(options?'select':type==='textarea'?'textarea':'input');if(options){for(const [key,title] of options){const o=el('option',title);o.value=key;n.append(o);}}else if(type!=='textarea')n.type=type;
  n.value=value;label.append(n);parent.append(label);return n;
 }
 function qrGraphic(q){
@@ -199,6 +199,66 @@ function openActivity(kind,initial){
  n.append(tools,summary,out,detail);for(const input of [range,q,group,flow,category])input.addEventListener(input===q?'input':'change',()=>{try{refresh();}catch(e){$('message').textContent=e.message;}});
  $('panel').append(n);refresh();
 }
+function profileEditor(profile=null,role='customer'){
+ $('panel').querySelector('[data-profile-editor]')?.remove();
+ const n=card(profile?'Edit '+role+' profile':'New '+role+' profile',['Sample only. Profile fields never change a financial balance. Unsaved inputs clear when leaving this view.']);n.dataset.profileEditor=role;
+ const rev=b.revision,inputs={};
+ for(const [key,label,type,max] of [['name','Profile name','text',200],['mobile','Profile mobile','tel',32],['companyDept','Company / Department','text',300],['retirementDate','Retirement date','date',10],['note','Profile note','textarea',4000],['guarantorText','Guarantor reference','text',500],['extraGuarantorsText','Additional guarantor references','text',1500]]){
+  inputs[key]=field(n,label,type,profile?.[key]??'');if(type!=='date')inputs[key].maxLength=max;
+ }
+ inputs.jobType=field(n,'Job type','',''+(profile?.jobType??''),[['','Not specified'],['govt','Govt'],['private','Private'],['business','Business']]);
+ n.append(button('Save sample profile',()=>{const id='demo-'+(++sequence),fields=Object.fromEntries(Object.entries(inputs).map(([k,x])=>[k,x.value])),target=profile?.id??'profile-'+id;
+  const event=profile?{owner,id,date,kind:'edit',target,fields}:{owner,id,date,kind:'create',profile:{id:target,role,...fields}};
+  b.commit([{...base(id,'profile'),event}],rev);
+  if(role==='customer'){selected=target;$('query').value='';}customerList();
+ }),button('Cancel profile',()=>n.remove()));$('panel').append(n);
+}
+function openAccountEditor(v){
+ $('panel').querySelector('[data-account-editor]')?.remove();const n=card('New sample account',['Explicit principal, rate, method and medium. Preview before recording. No past-due import or automatic interest posting.']);n.dataset.accountEditor='new';
+ const rev=b.revision,customer=v.profile.id,label=field(n,'Account label','text',''),type=field(n,'Account type','','loan',[['loan','Interest loan'],['udhaari','Udhaari']]),
+ principal=field(n,'Opening principal INR','text',''),rate=field(n,'Opening rate %','text',''),period=field(n,'Opening rate period','','monthly',[['monthly','Monthly'],['daily','Daily'],['yearly','Yearly']]),
+ method=field(n,'Opening method','','reducing',[['reducing','Reducing'],['flat','Flat']]),fixed=field(n,'Fixed monthly INR (optional)','text',''),medium=field(n,'Opening medium','','cash',[['cash','Cash'],['upi','UPI'],['bank','Bank']]);
+ label.maxLength=200;const compound=field(n,'Monthly compound opt-in','checkbox','');compound.checked=false;
+ const preview=el('div');n.append(button('Preview new account',()=>{
+  preview.replaceChildren();const p=parseRupees(principal.value);if(p<=0n||!label.value.trim())throw new Error('ACCOUNT_INPUT');
+  const id='demo-'+(++sequence),account='account-'+id,cmd={...base(id,'open-account'),customer,label:label.value};
+  if(type.value==='loan'){
+   const r=parseRate(rate.value);if(r===0n)throw new Error('ZERO_INTEREST_POLICY_PENDING');
+   cmd.event={id,date,kind:'open-loan',loan:account,principal:p,terms:{rate:r,period:period.value,method:method.value,flatBase:method.value==='flat'?p:null,fixedMonthly:fixed.value?parseRupees(fixed.value):null},medium:medium.value,compoundEnabled:compound.checked};
+  }else cmd.event={id,date,kind:'udhaari',command:{id,date,kind:'open',account,amount:p,medium:medium.value}};
+  const trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);
+  preview.append(card('Confirm sample opening',[cmd.label,type.value,rupees(p),'Cash / Bank out '+rupees(p),type.value==='loan'?rate.value+'% '+period.value+' · '+method.value:'Udhaari']),
+   button('Confirm sample opening',()=>{b.commit([cmd],rev);render();}));
+ }),preview,button('Cancel opening',()=>n.remove()));for(const x of [label,type,principal,rate,period,method,fixed,medium,compound])x.addEventListener('input',()=>preview.replaceChildren());
+ $('panel').append(n);
+}
+function lifecycleControls(a){
+ const n=el('div',undefined,'actions');
+ if(a.status!=='recycled')n.append(button('Rename '+a.id,()=>{
+  const box=card('Rename account',[]),rev=b.revision,label=field(box,'New account label','text',a.label);label.maxLength=200;
+  box.append(button('Save account label',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'rename-account'),account:a.id,label:label.value}],rev);render();}));n.append(box);
+ }));
+ const choices=a.status==='active'?[['close-account','Close']]:a.status==='closed'?[...(a.settlementId?[]:[['reopen-account','Reopen']]),['recycle-account','Recycle']]:a.status==='recycled'?[['restore-account','Restore']]:[];
+ for(const [kind,title] of choices)n.append(button(title+' account '+a.id,()=>{
+  const rev=b.revision,id='demo-'+(++sequence),cmd={...base(id,kind),account:a.id},trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);
+  const box=card(title+' account — review',['Sample only; no records permanently deleted. Encrypted service requires PIN.']);
+  box.append(button('Confirm '+title+' '+a.id,()=>{b.commit([cmd],rev);render();}));n.append(box);
+ }));
+ if(a.status==='active')n.append(button('Guarantors '+a.id,()=>{
+  const box=card('Account guarantors',[]),rev=b.revision,linked=new Set(a.guarantors.map(g=>g.id));
+  for(const g of a.guarantors)box.append(el('p',g.name),button('Unlink '+g.name,()=>{b.commit([{...base('demo-'+(++sequence),'unlink-guarantor'),account:a.id,guarantor:g.id}],rev);render();}));
+  const options=b.profiles({role:'guarantor'}).filter(g=>!linked.has(g.id)).map(g=>[g.id,g.name]);
+  if(options.length){const select=field(box,'Guarantor profile','',''+options[0][0],options);box.append(button('Link guarantor',()=>{b.commit([{...base('demo-'+(++sequence),'link-guarantor'),account:a.id,guarantor:select.value}],rev);render();}));}
+  box.append(button('New guarantor',()=>profileEditor(null,'guarantor')));n.append(box);
+ }));
+ return n;
+}
+function promiseEditor(v,p=null){
+ $('panel').querySelector('[data-promise-editor]')?.remove();const options=v.accounts.filter(a=>a.status==='active'&&(!p||p.account===a.id)).map(a=>[a.id,a.label]);if(!options.length)throw new Error('NO_ACTIVE_ACCOUNT');
+ const rev=b.revision,n=card('Sample promise',[]);n.dataset.promiseEditor='true';
+ const acct=field(n,'Promise account','',options[0][0],options),due=field(n,'Promise due date','date',p?.dueDate??date),note=field(n,'Promise note','textarea',p?.note??'');note.maxLength=4000;
+ n.append(button('Save sample promise',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,p?'promise-edit':'promise-create'),promise:p?.id??'promise-'+id,account:acct.value,dueDate:due.value,note:note.value}],rev);render();}),button('Cancel promise edit',()=>n.remove()));$('panel').append(n);
+}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
  renderDashboard();renderNotice();$('customer-toolbar').hidden=privateMode;$('activity-shortcuts').hidden=privateMode;
@@ -207,6 +267,7 @@ function render(){
  if(!selected||!ym){$('panel').append(el('p','ग्राहक किंवा महिना निवडा.'));return;}
  const v=b.customer360(selected,ym),amount=k=>v.accounts.reduce((s,a)=>s+(k==='original'&&a.convertedFrom?0n:(a[k]??0n)),0n);
  $('summary').append(metric('मूळ मुद्दल',rupees(amount('original'))),metric('सध्याची शिल्लक',rupees(amount('principal'))),metric('बाकी व्याज',rupees(amount('due'))),metric('Advance wallet',rupees(amount('wallet'))));
+ if(tab==='ledger')$('panel').append(button('New sample account',()=>openAccountEditor(v)));
  if(tab==='ledger')for(const a of v.accounts){
   const n=card(a.label,[a.type+' · '+a.status,'सध्याची शिल्लक '+rupees(a.principal),'बाकी व्याज '+rupees(a.due),'जामीनदार: '+(a.guarantors.map(g=>g.name).join(', ')||'नाही')]);
   if(a.convertedTo)n.append(el('p','नवीन कर्ज: '+a.convertedTo));
@@ -230,7 +291,7 @@ function render(){
     }));n.append(preview);
    }));
   }
-  $('panel').append(n);
+  n.append(lifecycleControls(a));$('panel').append(n);
  }
  if(tab==='terms')for(const a of v.accounts)$('panel').append(card(a.label,['मूळ मुद्दल '+rupees(a.original),'निवडलेल्या महिन्याचे मुद्दल '+rupees(a.month?.principal??null),'निवडलेल्या महिन्याचे व्याज '+rupees(a.month?.interest??null),'महिन्याची स्थिती: '+(a.month?.locked?'Locked':'Open / उपलब्ध असल्यास')]));
  if(tab==='promises'){
@@ -239,9 +300,11 @@ function render(){
   const rev=b.revision,fields=Object.fromEntries(Object.entries(v.profile).filter(([k])=>!['id','role'].includes(k)));
   contact.append(button('Call preview',()=>contact.append(card('Call — manual only',[v.profile.mobile||'No phone', 'Demo: no call placed']))));
   contact.append(label,button('नमुना संपर्क जतन करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'profile'),event:{owner,id,date,kind:'edit',target:v.profile.id,fields:{...fields,mobile:input.value}}}],rev);render();}));
+  contact.append(button('Edit customer profile',()=>profileEditor(v.profile,'customer')),button('New promise',()=>promiseEditor(v)));
   $('panel').append(contact);
   for(const p of v.promises){const n=card('वायदा '+p.dueDate,[p.status,p.note]);const a=el('div',undefined,'actions');
    if(p.status==='pending'){a.append(button('+3 दिवस',()=>{b.commit([{...base('demo-'+(++sequence),'promise-edit'),promise:p.id,account:p.account,dueDate:rescheduleDate(p.dueDate,3),note:p.note}],b.revision);render();}),button('पूर्ण',()=>{b.commit([{...base('demo-'+(++sequence),'promise-complete'),promise:p.id}],b.revision);render();}));}
+   if(p.status==='pending')a.append(button('+7 दिवस',()=>{b.commit([{...base('demo-'+(++sequence),'promise-edit'),promise:p.id,account:p.account,dueDate:rescheduleDate(p.dueDate,7),note:p.note}],b.revision);render();}),button('Edit promise '+p.id,()=>promiseEditor(v,p)),button('Cancel promise '+p.id,()=>{b.commit([{...base('demo-'+(++sequence),'promise-cancel'),promise:p.id}],b.revision);render();}));
    else a.append(button('पुन्हा सुरू',()=>{b.commit([{...base('demo-'+(++sequence),'promise-reopen'),promise:p.id}],b.revision);render();}));
    n.append(a);$('panel').append(n);
   }
@@ -267,9 +330,12 @@ function render(){
   if(selected==='C1')a.append(button('Correction review',()=>{const r=receiptCorrectionPreview(b,'pay1'),rev=b.revision,n=card('Correction review',[rupees(r.receipt.received),'नंतरच्या खाते नोंदी: '+r.laterAccountEvents.length,r.canCommit?'फक्त पैसे आले नसल्यास दुरुस्ती':'दुरुस्ती बंद: '+r.reason]);
    if(r.canCommit)n.append(button('नमुना चुकीची Receipt उलट करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'finance'),event:{id,date,kind:'void-payment',loan:r.receipt.account,target:r.receipt.transactionId,reason:r.allowedReason}}],rev);render();}));
    $('panel').append(n);}));
-  n.append(a);$('panel').append(n,documentTools(v),calculatorTools());
+  n.append(a,button('Edit customer profile',()=>profileEditor(v.profile,'customer')),button('New guarantor profile',()=>profileEditor(null,'guarantor')));
+  const g=card('Independent guarantor profiles',[]);for(const profile of b.profiles({role:'guarantor'}))g.append(button('Edit guarantor '+profile.name,()=>profileEditor(profile,'guarantor')));
+  $('panel').append(n,g,documentTools(v),calculatorTools());
  }
 }
+$('new-profile-shortcut').addEventListener('click',()=>{if(!privateMode)profileEditor();});
 $('day-shortcut').addEventListener('click',()=>{if(!privateMode)openActivity('day',date);});
 $('month-shortcut').addEventListener('click',()=>{if(!privateMode)openActivity('month',$('month').value||date.slice(0,7));});
 $('query').addEventListener('input',customerList);
