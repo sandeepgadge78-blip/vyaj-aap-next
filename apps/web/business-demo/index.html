@@ -2,9 +2,26 @@
 <html lang="mr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>VYAJ INFINITY X — Customer 360 Demo</title><link rel="stylesheet" href="./style.css"></head>
-<body><main><header><div><h1>VYAJ INFINITY X</h1><p>Customer 360 · Phase 06</p></div><span class="badge">Synthetic memory demo</span></header>
+<body><main><header><div><h1>VYAJ INFINITY X</h1><p>Dashboard आणि Customer 360 · Phase 06E</p></div><span class="badge">Synthetic memory demo</span></header>
 <p class="warning">फक्त नमुना व्यवहार. या screen मध्ये प्रत्यक्ष ग्राहकांचा डेटा किंवा Cloud जतन होत नाही. Page refresh केल्यास नमुना परत तयार होतो.</p>
-<div class="toolbar"><label>महिना <input id="month" type="month" value="2026-12"></label><label>ग्राहक शोध <input id="query" type="search" placeholder="मराठी / Roman / मोबाईल"></label><label>ग्राहक <select id="customer"></select></label></div>
+<div class="row"><h2>व्यवसाय Dashboard</h2><div class="actions"><button id="privacy" type="button" aria-pressed="false">गोपनीयता मोड</button><button id="dashboard-toggle" type="button" aria-expanded="true" aria-controls="dashboard">Dashboard लपवा</button></div></div>
+<section id="dashboard">
+ <p id="dashboard-date" class="muted"></p>
+ <div id="dashboard-controls" class="toolbar">
+  <label>Dashboard शोध <input id="dash-query" type="search" maxlength="200" placeholder="ग्राहक / खाते / फोन"></label>
+  <label>नोकरी <select id="dash-job"><option value="all">सर्व</option><option value="govt">सरकारी</option><option value="private">खाजगी</option><option value="business">व्यवसाय</option><option value="">न दिलेली</option></select></label>
+  <label>खाते स्थिती <select id="dash-status"><option value="all">सर्व</option><option value="active">सक्रिय</option><option value="closed">बंद</option><option value="recycled">Recycle</option><option value="converted">Converted</option><option value="no-account">खाते नाही</option></select></label>
+  <label>खाते प्रकार <select id="dash-type"><option value="all">सर्व</option><option value="loan">कर्ज</option><option value="udhaari">उधारी</option></select></label>
+  <label>व्याज वसुली <select id="dash-payment"><option value="all">सर्व</option><option value="full">पूर्ण</option><option value="partial">अंशतः</option><option value="pending">बाकी</option><option value="unassessed">नोंदवलेले नाही</option><option value="zero-interest">शून्य व्याज</option><option value="resolved-noncash">Noncash resolved</option></select></label>
+  <label>सूचना <select id="dash-alert"><option value="all">सर्व</option><option value="overdue">मुदत उलटली</option><option value="today">आज</option><option value="tomorrow">उद्या</option><option value="past-dues">मागील व्याज बाकी</option><option value="unassessed">व्याज नोंद बाकी</option></select></label>
+  <label>क्रमवारी <select id="dash-sort"><option value="name">नाव</option><option value="principal-desc">जास्त मुद्दल</option><option value="due-desc">जास्त व्याज बाकी</option><option value="overdue-desc">जास्त overdue</option></select></label>
+  <button id="dash-reset-filter" type="button">Filters reset</button>
+ </div>
+ <details><summary>Dashboard Widgets बदल / लपवा / क्रमवारी</summary><div id="widget-options"></div><button id="widget-reset" type="button">Widgets reset</button></details>
+ <div id="dashboard-content" aria-live="polite"></div>
+</section>
+<h2>ग्राहक खाते तपशील</h2><p class="muted">खाते तपशीलातील शिल्लक सध्याची आहे; Dashboard निवडलेल्या महिन्याच्या cutoff पर्यंतची आहे.</p>
+<div id="customer-toolbar" class="toolbar"><label>महिना <input id="month" type="month" value="2026-12"></label><label>ग्राहक शोध <input id="query" type="search" placeholder="मराठी / Roman / मोबाईल"></label><label>ग्राहक <select id="customer"></select></label></div>
 <div id="summary" class="metrics" aria-live="polite"></div>
 <nav id="tabs" aria-label="ग्राहकाचे पर्याय"></nav>
 <section id="panel" aria-live="polite"></section><p id="message" role="status"></p>

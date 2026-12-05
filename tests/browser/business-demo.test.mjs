@@ -65,3 +65,21 @@ test('settlement preview and explicit demo confirmation closes posted loan; pend
  assert.match(await page.locator('#panel').textContent(),/closed/);
  assert.equal(await page.getByRole('button',{name:'Settlement preview L2'}).count(),0);
 });
+test('dashboard filters, widget order/reset, privacy clears financial details and quick open',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(url);
+ const dash=page.locator('#dashboard-content');await dash.locator('[data-widget=progress]').waitFor({timeout:5000});assert.match(await dash.textContent(),/6500.00/);
+ await page.locator('#dash-payment').evaluate(n=>{n.value='partial';n.dispatchEvent(new Event('change'));});
+ assert.equal(await dash.locator('.customer-row').count(),1);assert.match(await dash.locator('.customer-row').textContent(),/किरण/);
+ await page.getByRole('button',{name:'Filters reset'}).click();assert.equal(await dash.locator('.customer-row').count(),2);
+ await page.locator('#dash-query').evaluate(n=>{n.value='Meera';n.dispatchEvent(new Event('input'));});
+ assert.equal(await dash.locator('.customer-row').count(),1);
+ await dash.locator('.customer-row button').click();assert.equal(await page.locator('#customer').inputValue(),'C2');
+ await page.locator('#dashboard details summary').click();
+ await page.getByRole('button',{name:'व्याज वसुली वर',exact:true}).click();
+ assert.equal(await dash.locator('[data-widget]').first().getAttribute('data-widget'),'progress');
+ await page.locator('#widget-options input').first().uncheck();assert.equal(await dash.locator('[data-widget=progress]').count(),0);
+ await page.getByRole('button',{name:'Widgets reset'}).click();assert.equal(await dash.locator('[data-widget=progress]').count(),1);
+ await page.locator('#privacy').click();assert.equal(await dash.textContent(),'');assert.equal(await page.locator('#summary').textContent(),'');assert.equal(await page.locator('#customer option').count(),0);assert.equal(await page.locator('#dash-query').inputValue(),'');
+ await page.locator('#privacy').click();assert.equal(await dash.locator('[data-widget=progress]').count(),1);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);assert.deepEqual(errors,[]);
+});

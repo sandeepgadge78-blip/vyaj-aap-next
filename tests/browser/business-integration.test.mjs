@@ -24,6 +24,7 @@ async function open(f,suffix='a',bytes=f.data.bytes){
    customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
    correction:(anchor,id)=>service.correctionPreview(anchor,id),
    settlement:(anchor,id)=>service.settlement(anchor,id,"2026-12-05"),receipt:(anchor,id)=>service.receipt(anchor,id),
+   dashboard:(anchor,filters)=>service.dashboard(anchor,filters),
    recover:async (anchor,approved)=>service.resumeRecovery(anchor,approved?await permit('restore',anchor):{}),
    async export(secret,anchor,approved=true){backup=await service.prepareBackup(secret,anchor);const blob=backup.download(approved?await permit('export',backup.digest):{});return [...new Uint8Array(await blob.arrayBuffer())];},
    async restore(bytes,secret,approved=true){restore=await service.previewRestore(new Blob([Uint8Array.from(bytes)]),secret);return restore.apply(approved?await permit('restore',restore.digest):{});},
@@ -119,4 +120,12 @@ test('PIN-protected same-day void and full settlement, backup restore and receip
  const day=(await f.call(p,'day',c.anchor)).data;assert.equal(day.actualIncoming,q.received);assert.equal(day.correctionNet,-10000n);
  const secret='ad'.repeat(32),file=await f.call(p,'export',secret,c.anchor),r=await open(f,'settle',Array(32).fill(9)),restored=await f.call(r,'restore',file,secret);
  assert.deepEqual((await f.call(r,'day',restored.anchor)).data,day);
+});
+test('encrypted dashboard is owner session/anchor guarded and historical reads do not mutate',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor);
+ const filters={month:'2026-12',asOf:'2026-12-05'};
+ const d=await f.call(p,'dashboard',r.anchor,filters);assert.equal(d.data.balances.loanPrincipal,6500000n);assert.equal(d.data.progress.unassessedAccounts,1);assert.equal(d.revision,r.revision);
+ const historical=await f.call(p,'dashboard',r.anchor,{month:'2026-11',asOf:'2026-12-05'});assert.equal(historical.data.balances.customers,0);assert.equal(historical.data.revision,0n);
+ await assert.rejects(f.call(p,'dashboard',i.anchor,filters),/ANCHOR_CONFLICT/);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'dashboard',r.anchor,filters),/SESSION_DENIED/);
 });

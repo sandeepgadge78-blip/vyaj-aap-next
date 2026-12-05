@@ -217,6 +217,10 @@ class Projection{
     check('cash',cash);check('bank',bank);check('interest-income',-income);check('capital',this.manual.balance('capital'));check('expense',this.manual.balance('expense'));
     return Object.freeze({ok:true,events:this.ids.size,entries:this.journal.length,accounts:balances.size});
   }
+  collection(key:string,ym:string){
+    const l=this.#loan(key);month(ym);
+    return Object.freeze({isAssessed:l.assessed.has(ym),...l.ledger.monthCollection(ym)});
+  }
   loan(key:string,ym:string){const l=this.#loan(key);return Object.freeze({actualPrincipal:l.ledger.principal,wallet:l.ledger.wallet,due:l.ledger.due,month:l.timeline.view(ym)});}
 }
 // संपूर्ण batch स्वतंत्र projection मध्ये replay; त्रुटी आल्यास मूळ state अजिबात बदलत नाही.
@@ -239,6 +243,7 @@ export class UnifiedLedger{
   }
   snapshot():readonly string[]{return Object.freeze([...this.#log]);}
   entries():readonly Entry[]{return Object.freeze([...this.#state.journal]);}
+  collection(key:string,ym:string){return this.#state.collection(key,ym);}
   loan(key:string,ym:string){return this.#state.loan(key,ym);}
   settlement(key:string,date:string){return this.#state.settlement(key,date);}
   udhaari(key:string){return this.#state.udhaari.view(key);}

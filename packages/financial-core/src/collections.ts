@@ -66,6 +66,30 @@ export class CollectionLedger {
   get due():bigint{return this.#journal.balance('interest');}
   dueFor(m:string):bigint{return this.#dues.get(month(m))??0n;}
   dues(){return Object.freeze([...this.#dues].filter(([,amount])=>amount>0n).map(([month,amount])=>Object.freeze({month,amount})).sort((a,b)=>a.month.localeCompare(b.month)));}
+  // निवडलेल्या assessment महिन्याची स्वतंत्र reconciliation; cash receipt आणि wallet allocation वेगळे.
+  monthCollection(ym:string){
+    month(ym);let assessed=0n,cashAllocated=0n,walletAllocated=0n,capitalized=0n,settled=0n,outstanding=0n;
+    const payments=new Map<string,bigint>();
+    for(const c of this.#commands.values()){
+      if(c.kind==='accrue'&&c.date.slice(0,7)===ym){assessed=c.amount;outstanding=c.amount;}
+      if(c.kind==='payment'||c.kind==='apply'){
+        const allocated=c.split.dues.find(a=>a.month===ym)?.amount??0n;
+        if(c.kind==='payment'){cashAllocated=money(cashAllocated+allocated);payments.set(c.id,allocated);}
+        else walletAllocated=money(walletAllocated+allocated);
+        outstanding=money(outstanding-allocated);
+      }
+      if(c.kind==='void-payment'){
+        const allocated=payments.get(c.target)??0n;
+        cashAllocated=money(cashAllocated-allocated);outstanding=money(outstanding+allocated);
+      }
+      if(c.kind==='compound'&&ym<c.date.slice(0,7)){capitalized=money(capitalized+outstanding);outstanding=0n;}
+      // Settlement एकत्रित posting: महिनानिहाय cash vs wallet allocation मंजूर नाही.
+      // त्याला स्वतंत्र settled bucket मध्ये ठेवण्यासाठी खालील accumulator वापरा.
+      if(c.kind==='settle-posted'){settled=money(settled+outstanding);outstanding=0n;}
+    }
+    if(outstanding!==this.dueFor(ym)||assessed!==money(cashAllocated+walletAllocated+capitalized+settled+outstanding))throw new Error('COLLECTION_RECONCILIATION');
+    return Object.freeze({assessed,cashAllocated,walletAllocated,capitalized,settled,outstanding});
+  }
   entries(){return this.#journal.entries();}
   commands():readonly Command[]{return Object.freeze([...this.#commands.values()]);}
   lockThrough(m:string,expected:bigint):void{

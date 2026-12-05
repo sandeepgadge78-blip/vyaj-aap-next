@@ -1,3 +1,4 @@
+import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
 import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
 import {parseRate} from './dist/finance/core.js';
@@ -15,9 +16,14 @@ const $=id=>document.getElementById(id);
 const el=(tag,value,cls)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=value;return n;};
 const rupees=v=>v===null?'—':'₹'+formatPaise(v);
 const tabs=[['ledger','हिशोब'],['terms','मुद्दल / दर'],['promises','वायदे / संपर्क'],['tools','साधने']];
-let tab='ledger',selected='C1',sequence=0;
+let tab='ledger',selected='C1',sequence=0,privateMode=false,dashboardOpen=true,widgets=widgetLayout();
+const filterIds=['query','job','status','type','payment','alert','sort'];
+const labels={balances:'व्यवसाय शिल्लक',progress:'व्याज वसुली',alerts:'सूचना',customers:'ग्राहक सूची',cash:'Cash / Bank'};
+const signalLabels={'overdue':'वायदा मुदत उलटली','today':'आज वायदा','tomorrow':'उद्या वायदा','past-dues':'मागील व्याज बाकी','unassessed':'व्याज नोंद नाही'};
+const showPct=n=>n===null?'लागू नाही':Math.floor(n/100)+'.'+String(n%100).padStart(2,'0')+'%';
 const button=(caption,fn)=>{const n=el('button',caption);n.type='button';n.addEventListener('click',()=>{try{fn();$('message').textContent='';}catch(e){$('message').textContent='कृती सुरक्षितपणे थांबली: '+e.message;}});return n;};
 function customerList(){
+ if(privateMode){render();return;}
  const list=b.profiles({query:$('query').value,role:'customer'});$('customer').replaceChildren();
  for(const p of list){const option=el('option',p.name);option.value=p.id;$('customer').append(option);}
  if(!list.some(p=>p.id===selected))selected=list[0]?.id??'';
@@ -26,8 +32,54 @@ function customerList(){
 function metric(name,value){const n=el('div',undefined,'metric');n.append(el('span',name,'muted'),el('strong',value));return n;}
 function card(title,lines){const n=el('article',undefined,'card');n.append(el('h3',title));for(const line of lines)n.append(el('p',line));return n;}
 function showRows(title,rows){const n=card(title,rows.length?rows.map(r=>r.date+' · '+r.category+' · '+rupees(r.incoming)+' जमा / '+rupees(r.outgoing)+(r.correction?' दुरुस्ती (प्रत्यक्ष परतावा नाही)':' खर्च')):['नोंद नाही']);$('panel').append(n);}
+function renderDashboard(){
+ $('dashboard-content').replaceChildren();$('widget-options').replaceChildren();$('dashboard-date').textContent='';
+ $('dashboard').hidden=privateMode||!dashboardOpen;
+ if(privateMode||!dashboardOpen)return;
+ const ym=$('month').value;
+ if(!ym||ym>date.slice(0,7)){$('dashboard-content').append(card('Dashboard',['भविष्यातील महिन्याची प्रत्यक्ष नोंद उपलब्ध नाही.']));return;}
+ const filters=Object.fromEntries(filterIds.map(k=>[k,$('dash-'+k).value]));
+ const d=dashboardView(b,{month:ym,asOf:date,...filters});
+ $('dashboard-date').textContent='नोंदी '+d.asOf+' पर्यंत · वायदा सूचना याच तारखेसाठी · Filters फक्त ग्राहक सूचीवर';
+ for(let i=0;i<widgets.length;i++){
+  const w=widgets[i],row=el('div',undefined,'row widget-option'),label=el('label'),check=el('input');check.type='checkbox';check.checked=w.visible;
+  check.addEventListener('change',()=>{widgets=widgetLayout(widgets.map(x=>({id:x.id,visible:x.id===w.id?check.checked:x.visible})));renderDashboard();});
+  label.append(check,document.createTextNode(' '+labels[w.id]));
+  const move=delta=>{const copy=[...widgets],j=i+delta;if(j<0||j>=copy.length)return;[copy[i],copy[j]]=[copy[j],copy[i]];widgets=widgetLayout(copy);renderDashboard();};
+  const up=button(labels[w.id]+' वर',()=>move(-1)),down=button(labels[w.id]+' खाली',()=>move(1));up.disabled=i===0;down.disabled=i===widgets.length-1;
+  row.append(label,up,down);$('widget-options').append(row);
+ }
+ const values={
+  balances:()=>card(labels.balances,['ग्राहक '+d.balances.customers+' · सक्रिय '+d.balances.activeCustomers+' · सक्रिय खाती '+d.balances.activeAccounts,
+   'कर्ज मुद्दल '+rupees(d.balances.loanPrincipal),'उधारी शिल्लक '+rupees(d.balances.udhaari),'एकूण बाकी व्याज '+rupees(d.balances.due),'मागील व्याज '+rupees(d.balances.pastDue),'Wallet '+rupees(d.balances.wallet)]),
+  progress:()=>{
+   const p=d.progress,n=card(labels.progress,['नोंदवलेले व्याज '+rupees(p.assessed),'प्रत्यक्ष Payment मधील व्याज '+rupees(p.cashAllocated),'Wallet मधून व्याज '+rupees(p.walletAllocated),'Settlement मधील व्याज '+rupees(p.settled),'मुद्दलात रूपांतर '+rupees(p.capitalized),'बाकी '+rupees(p.outstanding),'व्याज नोंद नसलेली सक्रिय खाती '+p.unassessedAccounts]);
+   for(const [title,bps] of [['वसुली / assessed',p.collectionBps],['वसुली + compound / assessed',p.resolvedBps]]){
+    const line=el('label',title+' · '+showPct(bps),'progress-label');
+    if(bps!==null){const bar=el('progress');bar.max=10000;bar.value=bps;line.append(bar);}n.append(line);
+   }return n;
+  },
+  alerts:()=>{
+   const n=card(labels.alerts,['मुदत उलटली '+d.alerts.overdue,'आज '+d.alerts.today,'उद्या '+d.alerts.tomorrow,'मागील व्याज बाकी ग्राहक '+d.alerts.pastDueCustomers,'व्याज नोंद नसलेले ग्राहक '+d.alerts.unassessedCustomers,'फक्त ledger संकेत; credit score नाही.']);
+   const a=el('div',undefined,'actions');
+   for(const k of ['overdue','today','tomorrow','past-dues','unassessed'])a.append(button(signalLabels[k],()=>{$('dash-alert').value=k;renderDashboard();}));n.append(a);return n;
+  },
+  customers:()=>{
+   const n=card(labels.customers,[d.matchedCustomers+' / '+d.balances.customers+' ग्राहक']);if(!d.customers.length)n.append(el('p','जुळणारा ग्राहक नाही.'));
+   for(const c of d.customers){
+    const row=el('div',undefined,'customer-row');row.append(el('strong',c.name),el('p','कर्ज '+rupees(c.loanPrincipal)+' · उधारी '+rupees(c.udhaari)+' · बाकी '+rupees(c.due)),
+     el('p',c.accounts.map(a=>a.label+' · '+a.status+(a.payment?' / '+a.payment:'')).join(' | ')||'खाते नाही'),el('p',c.signals.map(k=>signalLabels[k]).join(' · ')||'वायदा / बाकी संकेत नाही'));
+    row.append(button('खाते तपशील '+c.name,()=>{$('query').value='';selected=c.id;tab='ledger';customerList();$('customer').focus();}));n.append(row);
+   }return n;
+  },
+  cash:()=>card(labels.cash,['Journal जमा '+rupees(d.cash.incoming),'Journal खर्च '+rupees(d.cash.outgoing),'Net '+rupees(d.cash.net),'दुरुस्ती Net '+rupees(d.cash.correctionNet),'Receipt आधारित जमा '+rupees(d.cash.actualIncoming),'Receipt आधारित खर्च '+rupees(d.cash.actualOutgoing),'Bank statement द्वारे पडताळलेले नाही.'])
+ };
+ for(const w of widgets)if(w.visible){const n=values[w.id]();n.dataset.widget=w.id;$('dashboard-content').append(n);}
+}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
+ renderDashboard();$('customer-toolbar').hidden=privateMode;
+ if(privateMode){$('panel').append(el('p','गोपनीयता मोड सुरू — स्क्रीनवरील ग्राहक व आर्थिक तपशील लपवले आहेत.'));return;}
  for(const [key,label] of tabs){const n=button(label,()=>{tab=key;render();});n.setAttribute('aria-pressed',String(tab===key));$('tabs').append(n);}
  if(!selected||!ym){$('panel').append(el('p','ग्राहक किंवा महिना निवडा.'));return;}
  const v=b.customer360(selected,ym),amount=k=>v.accounts.reduce((s,a)=>s+(k==='original'&&a.convertedFrom?0n:(a[k]??0n)),0n);
@@ -80,4 +132,14 @@ function render(){
 $('query').addEventListener('input',customerList);
 $('customer').addEventListener('change',()=>{selected=$('customer').value;render();});
 $('month').addEventListener('change',()=>{try{render();}catch(e){$('message').textContent=e.message;}});
+for(const k of filterIds)$('dash-'+k).addEventListener(k==='query'?'input':'change',()=>{try{renderDashboard();}catch(e){$('message').textContent=e.message;}});
+$('dash-reset-filter').addEventListener('click',()=>{for(const k of filterIds)$('dash-'+k).value=k==='query'?'':k==='sort'?'name':'all';renderDashboard();});
+$('widget-reset').addEventListener('click',()=>{widgets=widgetLayout();renderDashboard();});
+$('dashboard-toggle').addEventListener('click',()=>{dashboardOpen=!dashboardOpen;$('dashboard-toggle').setAttribute('aria-expanded',String(dashboardOpen));$('dashboard-toggle').textContent=dashboardOpen?'Dashboard लपवा':'Dashboard दाखवा';renderDashboard();});
+$('privacy').addEventListener('click',()=>{
+ privateMode=!privateMode;$('privacy').setAttribute('aria-pressed',String(privateMode));
+ $('privacy').textContent=privateMode?'गोपनीयता मोड बंद करा':'गोपनीयता मोड';
+ if(privateMode){$('query').value='';$('dash-query').value='';$('customer').replaceChildren();$('message').textContent='';render();}
+ else customerList();
+});
 customerList();

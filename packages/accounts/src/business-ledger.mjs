@@ -212,6 +212,16 @@ export class BusinessLedger{
     const q=this.#p.finance.settlement(key,date),pending=[...this.#p.promises.values()].some(p=>p.account===key&&p.status==='pending');
     return Object.freeze({...q,canSettle:q.canSettle&&!pending,reason:pending?'BUSINESS_PENDING_PROMISE':q.reason});
   }
+  // Canonical prefix वरून ऐतिहासिक स्थिती; भविष्यातील नाव/Receipt/Promise यात येत नाही.
+  viewAt(date){
+    day(date);if(this.#p.last<=date)return this;
+    const log=this.snapshot(),index=log.findIndex(w=>decode(w).date>date);
+    return BusinessLedger.restore(this.#owner,log.slice(0,index<0?log.length:index));
+  }
+  collection(key,ym){
+    month(ym);const a=this.#p.account(key);if(a.type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');
+    return this.#p.finance.collection(key,ym);
+  }
   entries(){return this.#p.finance.entries();}
   report(from,to){return this.#p.finance.report(from,to);}
   history(){return Object.freeze(this.snapshot().map(decode));}
