@@ -35,7 +35,7 @@ export function createDemoDriveTransport({request,getAccessToken,accountId,rootI
     const headers={Authorization:'Bearer '+token};
     if(contentType)headers['Content-Type']=contentType;
     let res;
-    try{res=await request(url,{method,headers,body,redirect:'error',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});}
+    try{res=await request(url,{method,headers,body,redirect:'error',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(60000)});}
     catch{throw new Error('DRIVE_NETWORK_RECHECK');}
     guard();
     if(allowMissing&&res.status===404)return null;
@@ -57,10 +57,39 @@ export function createDemoDriveTransport({request,getAccessToken,accountId,rootI
     guard();
     return token;
   }
+  async function findFingerprint(fingerprint,token,guard){
+    if(!hashOk(fingerprint))throw new Error('DRIVE_ARCHIVE');
+    let pageToken,match=null;
+    const seen=new Set();
+    for(let i=0;i<20;i++){
+      const params={q:"trashed = false and '"+folderId+"' in parents and appProperties has { key='vyajFingerprint' and value='"+fingerprint+"' }",
+        spaces:'drive',pageSize:'100',fields:'nextPageToken,incompleteSearch,files('+fields+')'};
+      if(pageToken)params.pageToken=pageToken;
+      const data=await (await call(query(api+'/files',params),token,guard)).json();guard();
+      if(data.incompleteSearch===true||!Array.isArray(data.files)||data.files.length>100)throw new Error('DRIVE_SEARCH_INCOMPLETE');
+      for(const f of data.files){
+        if(match||!f||!idOk(f.id)||f.id===folderId||f.id===rootId||f.name!=='vyaj-demo-'+fingerprint+'.vyajbkp'||
+           f.mimeType!==binaryMime||f.ownedByMe!==true||f.shared!==false||f.trashed!==false||
+           !Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==folderId||
+           f.appProperties?.vyajFormat!=='VYAJBKP1'||f.appProperties?.vyajFingerprint!==fingerprint)
+          throw new Error('DRIVE_DUPLICATE_CONFLICT');
+        match=f.id;
+      }
+      if(!data.nextPageToken)return match;
+      if(typeof data.nextPageToken!=='string'||data.nextPageToken.length>4096||seen.has(data.nextPageToken))
+        throw new Error('DRIVE_SEARCH_INCOMPLETE');
+      seen.add(data.nextPageToken);pageToken=data.nextPageToken;
+    }
+    throw new Error('DRIVE_SEARCH_INCOMPLETE');
+  }
   return Object.freeze({
     destination,
-    async reserveId(guard){
+    async reserveId(guard,fingerprint){
       const token=await authorized(guard);
+      if(fingerprint!==undefined){
+        const found=await findFingerprint(fingerprint,token,guard);
+        if(found)return found;
+      }
       const data=await (await call(query(api+'/files/generateIds',{count:'1',space:'drive',type:'files'}),token,guard)).json();
       guard();
       if(!Array.isArray(data.ids)||data.ids.length!==1)throw new Error('DRIVE_ID');
@@ -79,6 +108,8 @@ export function createDemoDriveTransport({request,getAccessToken,accountId,rootI
       };
       let existing=await getMeta();
       if(!existing){
+        const found=await findFingerprint(fingerprint,token,guard);
+        if(found&&found!==fileId)throw new Error('DRIVE_DUPLICATE_CONFLICT');
         // Pre-generated ID मुळे उत्तर हरवल्यानंतर त्याच ID नेच पुनर्प्रयत्न करता येतो.
         const boundary='vyaj_'+hex(crypto.getRandomValues(new Uint8Array(24)));
         const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',
@@ -108,6 +139,8 @@ export function createDemoDriveTransport({request,getAccessToken,accountId,rootI
       }finally{try{await reader.cancel();}catch{}reader.releaseLock();}
       if(n!==file.size||await sha(bytes)!==fingerprint)throw new Error('DRIVE_READBACK');
       guard();
+      const discovered=await findFingerprint(fingerprint,token,guard);
+      if(discovered!==fileId)throw new Error('DRIVE_SEARCH_RECHECK');
       return Object.freeze({status:'verified',fileId,fingerprint,bytes:n});
     }
   });
@@ -120,7 +153,7 @@ export async function prepareDemoDriveUpload({transport,gate,session,owner,strea
   await checkedArchive(file,fingerprint);
   const {accountId,rootId,folderId}=transport.destination;
   [accountId,rootId,folderId].forEach(checkedId);
-  const target=checkedId(fileId??await transport.reserveId(guard));
+  const target=checkedId(fileId??await transport.reserveId(guard,fingerprint));
   if(target===rootId||target===folderId)throw new Error('DRIVE_ID');
   const approval=await sha(encoder.encode(JSON.stringify(['vyaj-drive-demo-upload',1,owner,stream,accountId,rootId,folderId,target,fingerprint])));
   guard();

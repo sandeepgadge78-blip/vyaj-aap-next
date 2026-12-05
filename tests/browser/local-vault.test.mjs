@@ -124,7 +124,7 @@ test('half-monthly 15th checkpoint, toggle and month-transition permanent promot
   assert.equal(st.halfMonthlyMonths['2026-12'].time,now);
   // जानेवारी २०२७ मध्ये प्रवेश करताच डिसेंबरची पडताळलेली प्रत monthly-permanent होते.
   await f.call(p,'commit',initial.anchor,'dec-pay',0n);
-  const dec20=Date.UTC(2026,11,20,6,0,0);
+  const dec20=Date.UTC(2026,11,31,6,0,0);
   await p.clock.setFixedTime(new Date(dec20));
   assert.equal((await f.call(p,'schedule',secret)).status,'saved');
   await f.call(p,'stopSchedule');
@@ -184,7 +184,7 @@ test('verified monthly-permanent allows safe pruning while preserving emergency,
   assert.equal((await f.call(p,'schedule',secret)).status,'saved');
   await f.call(p,'stopSchedule');
   // नवीन महिन्यातील प्रत सेव्ह झाल्यावर डिसेंबरची जुनी working व half-monthly प्रत मोकळी होते.
-  const jan05=Date.UTC(2027,0,5,6,0,0);
+  const jan05=Date.UTC(2026,11,31,6,0,0);
   await p.clock.setFixedTime(new Date(jan05));
   assert.equal((await f.call(p,'schedule',secret)).status,'unchanged');
   await f.call(p,'stopSchedule');
@@ -281,6 +281,7 @@ test('pending Drive copy survives month cleanup until its remote receipt is veri
   await f.call(p,'commit',initial.anchor);
   await p.clock.setFixedTime(new Date(now+fiveHours));
   await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  await p.clock.setFixedTime(new Date(Date.UTC(2026,11,31,6,0,0)));
   const final=await f.call(p,'finalizeMonth',secret,'2026-12',true);
   assert(!final.deletedTimes.includes(now));
   assert((await f.call(p,'listCopies')).includes(now));
@@ -308,4 +309,58 @@ test('failed intent or receipt transaction never loses the retry ID or reports s
   const retry=await f.call(p,'prepareDrive',now,secret,'another-id');
   assert.equal(retry.fileId,'recover-id');
   assert.equal((await f.call(p,'uploadDrive')).receipt.status,'verified');
+});
+
+test('mid-month backup cannot be labelled final or used for destructive cleanup',async t=>{
+  const {f,p,now,initial,secret}=await setup(t);
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  await assert.rejects(f.call(p,'finalizeMonth',secret,'2026-12',true),/VAULT_MONTH_END_REQUIRED/);
+  await f.call(p,'commit',initial.anchor);
+  const dec20=Date.UTC(2026,11,20,6,0,0);
+  await p.clock.setFixedTime(new Date(dec20));
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  await p.clock.setFixedTime(new Date(Date.UTC(2027,0,1,6,0,0)));
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  assert.equal((await f.call(p,'vaultStatus')).permanentMonths['2026-12'],undefined);
+  await assert.rejects(f.call(p,'finalizeMonth',secret,'2026-12',true),/VAULT_MONTH_END_REQUIRED/);
+  await assert.rejects(f.call(p,'pruneMonth',secret,'2026-12'),/VAULT_PERMANENT_REQUIRED/);
+  assert.deepEqual(await f.call(p,'listCopies'),[dec20,now]);
+});
+
+test('a valid encrypted divergent history is retained during month-end cleanup',async t=>{
+  const {f,p,now,initial,secret}=await setup(t);
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  const branchName=f.data.name+'-branch',branch=await f.open({name:branchName});
+  await branch.clock.setFixedTime(new Date(now));
+  const first=await f.call(branch,'initialize');
+  await f.call(branch,'commit',first.anchor,'divergent');
+  await f.call(branch,'schedule',secret);await f.call(branch,'stopSchedule');
+  const [branchTime]=await f.call(branch,'listCopies');
+  const divergentTime=now+1;
+  // वेगळ्या वैध history ची encrypted प्रत synthetic vault मध्ये ठेवून cleanup तपासणे.
+  await p.evaluate(async ({branchName,name,branchTime,divergentTime})=>{
+    const open=n=>new Promise((resolve,reject)=>{
+      const req=indexedDB.open('vyaj-backups:'+n,1);
+      req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    const src=await open(branchName),dst=await open(name);
+    try{
+      const copy=await new Promise((resolve,reject)=>{
+        const req=src.transaction('copies').objectStore('copies').get(['demo','ledger',branchTime]);
+        req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+      });
+      await new Promise((resolve,reject)=>{
+        const tx=dst.transaction('copies','readwrite');
+        tx.objectStore('copies').add(copy,['demo','ledger',divergentTime]);
+        tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+      });
+    }finally{src.close();dst.close();}
+  },{branchName,name:f.data.name,branchTime,divergentTime});
+  await f.call(p,'commit',initial.anchor,'original');
+  await p.clock.setFixedTime(new Date(Date.UTC(2026,11,31,6,0,0)));
+  await f.call(p,'schedule',secret);await f.call(p,'stopSchedule');
+  const final=await f.call(p,'finalizeMonth',secret,'2026-12',true);
+  assert(final.deletedTimes.includes(now));
+  assert(!final.deletedTimes.includes(divergentTime));
+  assert((await f.call(p,'listCopies')).includes(divergentTime));
 });

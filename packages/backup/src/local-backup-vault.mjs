@@ -13,6 +13,15 @@ function istParts(ms){
   const date=businessDay.format(new Date(ms));
   return {date,month:date.slice(0,7),day:Number(date.slice(8,10))};
 }
+// फक्त खऱ्या calendar month-end दिवशी बनवलेली authenticated प्रत अंतिम मानावी.
+function monthEnd(month){
+  const [year,m]=month.split('-').map(Number);
+  const next=new Date(0);next.setUTCFullYear(year,m,0);
+  return month+'-'+String(next.getUTCDate()).padStart(2,'0');
+}
+function requireMonthEnd(verified,month){
+  if(verified.summary.createdBusinessDate!==monthEnd(month))throw new Error('VAULT_MONTH_END_REQUIRED');
+}
 function hex(buffer){return Array.from(new Uint8Array(buffer),b=>b.toString(16).padStart(2,'0')).join('');}
 async function digest(data){return hex(await crypto.subtle.digest('SHA-256',data));}
 async function contentId(secret,payload){
@@ -132,7 +141,7 @@ function checkedDriveIntent(raw,key,expectedBytes){
        !Number.isSafeInteger(raw.verifiedAt)||raw.verifiedAt<0))throw new Error('DRIVE_JOURNAL_INTEGRITY');
   return Object.freeze({...raw});
 }
-function pruneMonthInTx(copiesStore,clocksStore,partition,targetMonth,clock,retention,fail,onDone){
+function pruneMonthInTx(copiesStore,clocksStore,partition,targetMonth,clock,retention,verifiedCandidates,fail,onDone){
   const range=IDBKeyRange.bound([...partition,0],[...partition,Number.MAX_SAFE_INTEGER]);
   const pendingFingerprints=new Set(),deletedTimes=[];
   const prefix=[...partition,'drive-upload'];
@@ -156,7 +165,8 @@ function pruneMonthInTx(copiesStore,clocksStore,partition,targetMonth,clock,rete
           if(!cursor){onDone(deletedTimes);return;}
           const time=cursor.key[2],copy=cursor.value;
           const meta=copyMeta(time,copy);
-          if(meta.month===targetMonth&&!isProtected(time,copy,clock,retention)&&!pendingFingerprints.has(copy.fingerprint)){
+          if(meta.month===targetMonth&&!isProtected(time,copy,clock,retention)&&!pendingFingerprints.has(copy.fingerprint)&&
+             verifiedCandidates.get(time)===copy.fingerprint){
             cursor.delete();
             deletedTimes.push(time);
           }
@@ -212,6 +222,33 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
     if(verified.fingerprint!==copy.fingerprint)throw new Error('VAULT_INTEGRITY');
     return verified;
   }
+  // फक्त अंतिम log मधील exact prefix असलेली verified जुनी प्रत cleanup साठी पात्र.
+  // नवीन किंवा बदललेल्या प्रतांना transaction मध्ये पुन्हा ओळखून वगळले जाते.
+  async function verifiedPruneCandidates(handle,month,secret,final){
+    if(!Array.isArray(final.log))throw new Error('VAULT_PRUNE_PROOF_REQUIRED');
+    const prefix=final.log.map(event=>JSON.stringify(event));
+    const candidates=await transaction(handle,['copies'],'readonly',(tx,read)=>{
+      const times=[];
+      read(tx.objectStore('copies').openCursor(IDBKeyRange.bound([...partition,0],[...partition,Number.MAX_SAFE_INTEGER])),cursor=>{
+        if(!cursor)return times;
+        const meta=copyMeta(cursor.key[2],cursor.value);
+        if(meta.month===month&&!PROTECTED_TIERS.has(meta.tier)&&!meta.tags.some(t=>PROTECTED_TIERS.has(t))){
+          times.push(cursor.key[2]);
+          if(times.length>1000)throw new Error('VAULT_PRUNE_LIMIT');
+        }
+        cursor.continue();
+      });
+    });
+    const eligible=new Map();
+    for(const time of candidates){
+      guard();
+      const copy=await copyAt(handle,time);
+      const prior=await verifyCopyWithSecret(copy,secret);
+      if(prior.summary.pendingEvents===0&&Array.isArray(prior.log)&&prior.log.length<=prefix.length&&
+         prior.log.every((event,i)=>JSON.stringify(event)===prefix[i]))eligible.set(time,copy.fingerprint);
+    }
+    return eligible;
+  }
   async function check(secret,keyId,epoch){
     const active=()=>{guard();if(epoch!==generation)throw new Error('SCHEDULE_STOPPED');};
     const handle=await db();
@@ -229,7 +266,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
       const prevParts=istParts(previous.saved);
       if(prevParts.month<today.month&&!prevRetention.permanent[prevParts.month]){
         const verified=await verifyCopyWithSecret(prevCopy,secret);
-        if(verified.summary.pendingEvents===0){
+        if(verified.summary.pendingEvents===0&&verified.summary.createdBusinessDate===monthEnd(prevParts.month)){
           promotedMonth=prevParts.month;
           promotedEntry={time:previous.saved,fingerprint:prevCopy.fingerprint,businessDate:prevParts.date,verifiedAt:now,pendingEvents:0};
         }
@@ -385,7 +422,9 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
         const archive=await seal(payload,secret);
         const verified=await verifyCopyWithSecret(archive,secret);
         const pendingEvents=verified.summary.pendingEvents;
-        if(pruneRedundant&&pendingEvents>0)throw new Error('VAULT_PENDING_UNSAFE');
+        if(pendingEvents>0)throw new Error('VAULT_PENDING_UNSAFE');
+        requireMonthEnd(verified,month);
+        const candidates=pruneRedundant?await verifiedPruneCandidates(h,month,secret,verified):new Map();
         const today=istParts(now);
         return transaction(h,['clocks','copies'],'readwrite',(tx,read,setResult,fail)=>{
           const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
@@ -404,7 +443,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
               };
               clocks.put(next,retentionKey);
               if(pruneRedundant){
-                pruneMonthInTx(copies,clocks,partition,month,clock,next,fail,deletedTimes=>{
+                pruneMonthInTx(copies,clocks,partition,month,clock,next,candidates,fail,deletedTimes=>{
                   setResult(Object.freeze({month,time:slot,fingerprint:archive.fingerprint,pendingEvents,deletedTimes}));
                 });
               }else{
@@ -427,6 +466,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
       if(permCopy.fingerprint!==perm.fingerprint)throw new Error('VAULT_INTEGRITY');
       const verified=await verifyCopyWithSecret(permCopy,secret);
       if(verified.summary.pendingEvents>0)throw new Error('VAULT_PENDING_UNSAFE');
+      requireMonthEnd(verified,month);
       const approval=await digest(encoder.encode(JSON.stringify(['vyaj-vault-prune-month',name,owner,stream,keyId,month,perm.fingerprint])));
       guard();
       return Object.freeze({digest:approval,async prune(permit){
@@ -436,6 +476,8 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
         if(checkCopy.fingerprint!==perm.fingerprint)throw new Error('VAULT_INTEGRITY');
         const reverified=await verifyCopyWithSecret(checkCopy,secret);
         if(reverified.summary.pendingEvents>0)throw new Error('VAULT_PENDING_UNSAFE');
+        requireMonthEnd(reverified,month);
+        const candidates=await verifiedPruneCandidates(h,month,secret,reverified);
         return transaction(h,['clocks','copies'],'readwrite',(tx,read,setResult,fail)=>{
           const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
           let clock;
@@ -446,7 +488,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
             const current=checkedRetention(raw,keyId);
             if(current.permanent[month]?.time!==perm.time||current.permanent[month]?.fingerprint!==perm.fingerprint)
               throw new Error('VAULT_CONFLICT');
-            pruneMonthInTx(copies,clocks,partition,month,clock,current,fail,deletedTimes=>{
+            pruneMonthInTx(copies,clocks,partition,month,clock,current,candidates,fail,deletedTimes=>{
               setResult(Object.freeze({month,keptPermanentTime:perm.time,deletedTimes}));
             });
           });
@@ -557,7 +599,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
       const before=await readIntent();
       assertDestination();
       if(before&&fileId!==undefined&&before.fileId!==fileId)throw new Error('DRIVE_INTENT_CONFLICT');
-      const candidate=before?.fileId??fileId??await transport.reserveId(assertDestination);
+      const candidate=before?.fileId??fileId??await transport.reserveId(assertDestination,copy.fingerprint);
       checkId(candidate);assertDestination();
       // दोन tabs ने स्वतंत्र IDs reserve केले तरी transaction मध्ये एकच ID कायमचा निवडला जातो.
       const intent=await transaction(handle,['clocks','copies'],'readwrite',(tx,read)=>{

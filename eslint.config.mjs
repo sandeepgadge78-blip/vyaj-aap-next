@@ -5,6 +5,7 @@ export default [
       ecmaVersion: 2024,
       sourceType: 'module',
       globals: {
+        AbortSignal: 'readonly',
         Blob: 'readonly',
         Buffer: 'readonly',
         clearTimeout: 'readonly',

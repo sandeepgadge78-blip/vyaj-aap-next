@@ -24,6 +24,11 @@ async function setup(options={}){
     if(u.pathname.endsWith('/files/'+root))return json(meta(root,'VYAJ INFINITY X — BACKUP',[]));
     if(u.pathname.endsWith('/files/'+folder))return json({...meta(folder,'00-DEMO',[root]),...options.badFolder});
     if(u.pathname.endsWith('/generateIds'))return json({ids:[id]});
+    if(u.pathname==='/drive/v3/files'){
+      if(options.incomplete)return json({files:[],incompleteSearch:true});
+      if(options.duplicate&&saved)return json({files:[saved,{...saved,id:'another-id'}]});
+      return json({files:saved?[saved]:[]});
+    }
     if(u.pathname.endsWith('/files/'+id)){
       if(u.searchParams.get('alt')==='media'){
         if(options.lockReadback)gate.lock();
@@ -130,4 +135,23 @@ test('permit bound to fingerprint and file ID; vault closure interrupts action',
   const permit=await x.permit(z);open=false;
   await assert.rejects(z.upload(permit),/VAULT_CLOSED/);
   assert.equal(x.uploads(),0);
+});
+
+test('remote fingerprint discovery reuses existing verified ID without a fresh upload',async()=>{
+  const x=await setup(),p=await x.prepare();
+  await p.upload(await x.permit(p));
+  const next=await x.prepare();
+  assert.equal(next.fileId,p.fileId);
+  assert.equal((await next.upload(await x.permit(next))).status,'verified');
+  assert.equal(x.uploads(),1);
+  assert.equal(x.calls.filter(c=>c.url.includes('generateIds')).length,1);
+});
+test('incomplete remote search and multiple fingerprint matches fail closed',async()=>{
+  const x=await setup({incomplete:true});
+  await assert.rejects(x.prepare(),/DRIVE_SEARCH_INCOMPLETE/);
+  assert.equal(x.uploads(),0);
+  const y=await setup({duplicate:true}),p=await y.prepare();
+  await assert.rejects(p.upload(await y.permit(p)),/DRIVE_DUPLICATE_CONFLICT/);
+  await assert.rejects(y.prepare(),/DRIVE_DUPLICATE_CONFLICT/);
+  assert.equal(y.uploads(),1);
 });
