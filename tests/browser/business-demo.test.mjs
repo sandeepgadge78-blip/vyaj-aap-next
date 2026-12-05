@@ -120,3 +120,20 @@ test('document and calculator workflow, receipt/request separation, no posting a
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
  await page.locator('#privacy').click();assert.equal(await page.locator('svg.qr,img.doc-image').count(),0);assert(! (await page.locator('#panel').textContent()).includes('test sample'));assert.deepEqual(errors,[]);
 });
+test('day/month activity navigation, filters, drill-down, CSV and privacy',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});await page.getByRole('button',{name:'साधने'}).click();
+ await page.getByRole('button',{name:'दिवसाच्या नोंदी'}).click();const explorer=page.locator('[data-activity-explorer]');
+ assert.match(await explorer.textContent(),/Actual in ₹1500\.00/);
+ await page.getByRole('button',{name:'Previous day'}).click();assert.match(await explorer.textContent(),/नोंद नाही/);
+ await page.getByRole('button',{name:'Today',exact:true}).click();
+ await page.getByLabel('Activity flow').selectOption('in');assert.match(await explorer.textContent(),/Rows 1/);
+ await page.getByRole('button',{name:'Journal pay1'}).click();assert.match(await explorer.textContent(),/bank · Debit ₹1500\.00/);
+ await page.getByRole('button',{name:'CSV preview'}).click();assert.match(await explorer.textContent(),/Transaction ID/);
+ await page.getByRole('button',{name:'महिना नोंदी'}).click();assert.equal(await explorer.count(),1);
+ await page.getByLabel('Activity group').selectOption('newAccounts');assert.match(await explorer.textContent(),/Rows 2/);
+ await page.getByLabel('Activity search').fill('Meera');assert.match(await explorer.textContent(),/Rows 1/);
+ await page.getByRole('button',{name:'Previous month'}).click();assert.match(await explorer.textContent(),/Rows 0/);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+ await page.locator('#privacy').click();assert.equal(await explorer.count(),0);assert.deepEqual(errors,[]);
+});

@@ -1,7 +1,7 @@
 import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} from './packages/accounts/src/notifications.mjs';
 import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
-import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
+import {activityExplorer,activityCsv,shiftActivityDate,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft,interestEstimate,emiEstimate,MAX_DOCUMENT_BYTES} from './packages/accounts/src/document-workflows.mjs';
 import {parseRupees,parseRate} from './dist/finance/core.js';
 const owner='demo',date='2026-12-05',b=new BusinessLedger(owner);
@@ -164,9 +164,44 @@ function calculatorTools(){
  for(const input of [p,r,period,method,mode,count,unit,start,end,months,emiMethod])input.addEventListener('change',()=>out.replaceChildren());
  return n;
 }
+function openActivity(kind,initial){
+ $('panel').querySelector('[data-activity-explorer]')?.remove();
+ const n=card(kind==='day'?'Day activity':'Monthly notes',['Read-only journal; filters apply only to detail totals. Bank statement not independently verified.']);
+ n.dataset.activityExplorer=kind;
+ const range=field(n,kind==='day'?'Activity date':'Activity month',kind==='day'?'date':'month',initial),q=field(n,'Activity search','search','');q.maxLength=200;
+ const group=field(n,'Activity group','','all',[['all','All'],['newAccounts','New accounts'],['principalAndCompound','Principal / compound'],['interestAndOther','Interest / other'],['udhaari','Udhaari'],['metadata','History / notes']]);
+ const flow=field(n,'Activity flow','','all',[['all','All'],['in','Actual incoming'],['out','Actual outgoing'],['noncash','Noncash'],['correction','Corrections'],['metadata','Metadata']]),category=field(n,'Activity category','','all',[['all','All']]);
+ const tools=el('div',undefined,'actions'),out=el('div'),summary=el('div'),detail=el('div');let current=null;
+ const labels={newAccounts:'New accounts',principalAndCompound:'Principal / compound',interestAndOther:'Interest / other',udhaari:'Udhaari',metadata:'History / notes'};
+ function refresh(){
+  out.replaceChildren();summary.replaceChildren();detail.replaceChildren();current=null;
+  if(!range.value)return;
+  const args=kind==='day'?{date:range.value}:{month:range.value};
+  const v=activityExplorer(b,{...args,query:q.value,bucket:group.value,flow:flow.value,category:category.value});
+  const chosen=category.value;category.replaceChildren();for(const x of ['all',...v.categories]){const o=el('option',x==='all'?'All':x);o.value=x;category.append(o);}category.value=v.categories.includes(chosen)?chosen:'all';
+  if(chosen!==category.value){refresh();return;}current=v;
+  summary.append(card('Global totals',['Actual in '+rupees(v.all.actualIncoming),'Actual out '+rupees(v.all.actualOutgoing),'Journal net '+rupees(v.all.net),'Correction net '+rupees(v.all.correctionNet),
+   ...v.liquid.map(x=>x.id+' opening '+rupees(x.opening)+' · closing '+rupees(x.closing)),v.trialBalanced?'Journal balanced':'Journal mismatch']));
+  if(kind==='month'){const bar=el('div',undefined,'actions');for(const [key,label] of Object.entries(labels)){const btn=button(label+' ('+v.counts[key]+')',()=>{group.value=key;refresh();});btn.setAttribute('aria-pressed',String(group.value===key));bar.append(btn);}summary.append(bar);}
+  const f=v.filtered;out.append(card('Filtered totals',['Rows '+f.rows.length,'Actual incoming '+rupees(f.actualIncoming),'Actual outgoing '+rupees(f.actualOutgoing),'Journal net '+rupees(f.net)]));
+  for(const r of f.rows){const row=card(r.category+' · '+r.id,[r.date+' · '+(r.name||'—')+' · '+(r.account||'—'),rupees(r.incoming)+' जमा / '+rupees(r.outgoing)+' खर्च',r.correction?'Correction — not actual refund':r.voided?'Voided — not received':r.financial&&r.incoming===0n&&r.outgoing===0n?'Noncash':r.origin]);
+   if(r.postings.length)row.append(button('Journal '+r.id,()=>{detail.replaceChildren(card('Journal '+r.id,r.postings.map(p=>p.account+' · Debit '+rupees(p.debit)+' · Credit '+rupees(p.credit))));}));
+   out.append(row);
+  }
+  if(!f.rows.length)out.append(el('p','नोंद नाही'));
+ }
+ function move(delta){if(kind==='day')range.value=shiftActivityDate(range.value,delta);else{const [y,m]=range.value.split('-').map(Number),d=new Date(Date.UTC(y,m-1+delta,1)).toISOString().slice(0,7);if(d<'1900-01'||d>'2199-12')throw new Error('VIEW_MONTH');range.value=d;}refresh();}
+ tools.append(button('Previous '+kind,()=>move(-1)),button('Next '+kind,()=>move(1)),button('Today',()=>{range.value=kind==='day'?date:date.slice(0,7);refresh();}),
+ button('Reset activity filters',()=>{q.value='';group.value=flow.value=category.value='all';refresh();}),
+ button('CSV preview',()=>{if(current)detail.replaceChildren(draftBox('CSV — filtered rows',activityCsv(current.filtered)));}),
+ button('Activity print preview',()=>{if(current){const f=current.filtered;detail.replaceChildren(draftBox('Activity print preview',[current.from+' — '+current.to,'Filtered rows: '+f.rows.length,'Actual incoming '+rupees(f.actualIncoming),'Actual outgoing '+rupees(f.actualOutgoing),'Journal net '+rupees(f.net),...f.rows.map(r=>r.date+' | '+r.category+' | '+(r.name||'—')+' | '+rupees(r.incoming)+' / '+rupees(r.outgoing))].join('\n')));}}),
+ button('Close activity',()=>n.remove()));
+ n.append(tools,summary,out,detail);for(const input of [range,q,group,flow,category])input.addEventListener(input===q?'input':'change',()=>{try{refresh();}catch(e){$('message').textContent=e.message;}});
+ $('panel').append(n);refresh();
+}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
- renderDashboard();renderNotice();$('customer-toolbar').hidden=privateMode;
+ renderDashboard();renderNotice();$('customer-toolbar').hidden=privateMode;$('activity-shortcuts').hidden=privateMode;
  if(privateMode){$('panel').append(el('p','गोपनीयता मोड सुरू — स्क्रीनवरील ग्राहक व आर्थिक तपशील लपवले आहेत.'));return;}
  for(const [key,label] of tabs){const n=button(label,()=>{tab=key;render();});n.setAttribute('aria-pressed',String(tab===key));$('tabs').append(n);}
  if(!selected||!ym){$('panel').append(el('p','ग्राहक किंवा महिना निवडा.'));return;}
@@ -213,7 +248,7 @@ function render(){
   $('panel').append(card('आजच्या reminder वेळा',reminderPreview(b,date).map(r=>r.time+' · '+r.privateTitle)));
  }
  if(tab==='tools'){
-  const n=card('Read-only हिशोबाचे साधने',[]),a=el('div',undefined,'actions');a.append(button('दिवसाच्या नोंदी',()=>showRows('दिवस — '+date,dayView(b,date).rows)),button('महिना नोंदी',()=>showRows('महिना — '+ym,monthNotes(b,ym).rows)));
+  const n=card('Read-only हिशोबाचे साधने',[]),a=el('div',undefined,'actions');a.append(button('दिवसाच्या नोंदी',()=>openActivity('day',date)),button('महिना नोंदी',()=>openActivity('month',ym)));
   for(const account of v.accounts){
    a.append(button('Passbook '+account.id,()=>showRows(account.label,passbook(b,account.id,'1900-01-01','2199-12-31').rows)));
    if(account.status!=='recycled')a.append(button('Documents / QR '+account.id,()=>{
@@ -235,6 +270,8 @@ function render(){
   n.append(a);$('panel').append(n,documentTools(v),calculatorTools());
  }
 }
+$('day-shortcut').addEventListener('click',()=>{if(!privateMode)openActivity('day',date);});
+$('month-shortcut').addEventListener('click',()=>{if(!privateMode)openActivity('month',$('month').value||date.slice(0,7));});
 $('query').addEventListener('input',customerList);
 $('customer').addEventListener('change',()=>{selected=$('customer').value;render();});
 $('month').addEventListener('change',()=>{try{render();}catch(e){$('message').textContent=e.message;}});

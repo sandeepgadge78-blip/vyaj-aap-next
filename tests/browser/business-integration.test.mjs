@@ -21,6 +21,8 @@ async function open(f,suffix='a',bytes=f.data.bytes){
    initialize:()=>service.initialize(),inspect:()=>service.inspectRecovery(),lock:()=>gate.lock(),close:()=>service.close(),
    async commit(events,rev,anchor,approved=true){const copy=events.map(e=>((e.kind==='open-account'&&e.event.kind==='open-loan')||e.kind==='convert-account')?{...e,event:{...e.event,terms:{...e.event.terms,rate:parseRate('10')}}}:e);
     plan=await service.prepareCommit(copy,rev,anchor);return plan.commit(plan.action&&approved?await permit(plan.action,plan.digest):{});},
+   activity:(anchor,filters)=>service.activityExplorer(anchor,filters),
+   async activityCsv(anchor,filters,approved=true){const plan=await service.prepareActivityCsv(anchor,filters);return plan.download(approved?await permit('export',plan.digest):{}).text();},
    documents:(anchor,customer,filters)=>service.documents(anchor,customer,filters),document:(anchor,customer,id)=>service.document(anchor,customer,id),
    customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
    correction:(anchor,id)=>service.correctionPreview(anchor,id),
@@ -168,4 +170,14 @@ test('encrypted document append, PIN for remove/restore, locked and cross-custom
  const done=await f.call(q,'commit',[restore],4n,restored.anchor);
  assert.equal((await f.call(q,'document',done.anchor,'c','doc')).data.content,content);
  await f.call(q,'lock');await assert.rejects(f.call(q,'document',done.anchor,'c','doc'),/SESSION_DENIED/);
+});
+
+test('activity explorer and filtered CSV enforce owner session, anchor and critical export',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor);
+ const filters={date,query:'synthetic',bucket:'newAccounts'};
+ const v=await f.call(p,'activity',r.anchor,filters);assert.equal(v.data.filtered.rows.length,1);assert.equal(v.data.all.outgoing,6500000n);
+ await assert.rejects(f.call(p,'activityCsv',r.anchor,filters,false),/CRITICAL_DENIED/);
+ assert.match(await f.call(p,'activityCsv',r.anchor,filters),/65000\.00/);
+ await assert.rejects(f.call(p,'activity',i.anchor,filters),/ANCHOR_CONFLICT/);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'activity',r.anchor,filters),/SESSION_DENIED/);
 });

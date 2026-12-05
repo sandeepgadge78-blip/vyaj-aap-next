@@ -40,17 +40,49 @@ function summarize(ledger,from,to,selected){
     actualIncoming:physical.reduce((s,r)=>money(s+r.incoming),0n),actualOutgoing:physical.reduce((s,r)=>money(s+r.outgoing),0n)});
 }
 export function dayView(ledger,date,filters){day(date);return activityView(ledger,date,date,filters);}
+function bucketOf(r){
+  if(r.category.startsWith('udhaari-'))return 'udhaari';
+  if(r.category==='loan-open')return 'newAccounts';
+  if(['loan-disburse','loan-compound'].includes(r.category)||r.postings.some(p=>/^L:[^:]+:principal$/.test(p.account)))return 'principalAndCompound';
+  if(r.financial||['assess','terms','lock'].includes(r.category))return 'interestAndOther';
+  return 'metadata';
+}
 export function monthNotes(ledger,ym){
   const [from,to]=monthRange(ym),all=activityView(ledger,from,to);
   const buckets={newAccounts:[],principalAndCompound:[],interestAndOther:[],udhaari:[],metadata:[]};
-  for(const r of all.rows){
-    if(r.category.startsWith('udhaari-'))buckets.udhaari.push(r);
-    else if(r.category==='loan-open')buckets.newAccounts.push(r);
-    else if(['loan-disburse','loan-compound'].includes(r.category)||r.postings.some(p=>/^L:[^:]+:principal$/.test(p.account)))buckets.principalAndCompound.push(r);
-    else if(r.financial||r.category==='assess'||r.category==='terms'||r.category==='lock')buckets.interestAndOther.push(r);
-    else buckets.metadata.push(r);
-  }
+  for(const r of all.rows)buckets[bucketOf(r)].push(r);
   return Object.freeze({...all,buckets:Object.freeze(Object.fromEntries(Object.entries(buckets).map(([k,v])=>[k,Object.freeze(v)])))});
+}
+export function activityExplorer(ledger,{date,month:ym,query='',bucket='all',flow='all',category:cat='all'}){
+  if((date===undefined)===(ym===undefined))throw new Error('EXPLORER_RANGE');
+  const [from,to]=ym!==undefined?monthRange(ym):[day(date),date];
+  if(typeof query!=='string'||query.length>200||typeof cat!=='string'||cat.length>80||
+    !['all','newAccounts','principalAndCompound','interestAndOther','udhaari','metadata'].includes(bucket)||
+    !['all','in','out','noncash','correction','metadata'].includes(flow))throw new Error('EXPLORER_FILTER');
+  const snapshot=ledger.viewAt(to),all=activityView(snapshot,from,to);
+  const profiles=new Map(snapshot.profiles({}).map(p=>[p.id,p])),matched=new Set(snapshot.profiles({query}).map(p=>p.id));
+  const accounts=new Map(snapshot.accounts(to.slice(0,7)).map(a=>[a.id,a]));
+  const history=new Map(snapshot.history().map(c=>[c.id,c])),promises=new Map(snapshot.promises().map(p=>[p.id,p]));
+  const q=query.trim().toLowerCase(),counts={newAccounts:0,principalAndCompound:0,interestAndOther:0,udhaari:0,metadata:0};
+  const corrected=new Set(snapshot.history().filter(c=>c.event?.kind==='void-payment').map(c=>c.event.target));
+  const detailed=all.rows.map(r=>{
+    const c=history.get(r.id),account=r.account??promises.get(c.promise)?.account??null,a=accounts.get(account),customer=a?.customer??c.customer??(c.kind==='profile'?(c.event.profile?.id??c.event.target):null);
+    const group=bucketOf(r),name=profiles.get(customer)?.name??'',label=a?.label??'';
+    counts[group]++;
+    return Object.freeze({...r,account,customer,name,label,group,origin:'recorded-event',voided:corrected.has(r.id)});
+  });
+  const selected=detailed.filter(r=>(bucket==='all'||bucket===r.group)&&(cat==='all'||cat===r.category)&&
+    (flow==='all'||flow==='in'&&r.incoming>0n&&!r.correction&&!r.voided||flow==='out'&&r.outgoing>0n&&!r.correction&&!r.voided||
+    flow==='noncash'&&r.financial&&r.incoming===0n&&r.outgoing===0n||flow==='correction'&&(r.correction||r.voided)||flow==='metadata'&&!r.financial)&&
+    (!q||matched.has(r.customer)||[r.id,r.account,r.relatedAccount,r.category,r.label].some(x=>String(x??'').toLowerCase().includes(q))));
+  const report=snapshot.report(from,to);
+  const liquid=Object.freeze(report.rows.filter(r=>r.liquid).map(r=>Object.freeze({id:r.id,opening:r.opening,incoming:r.debit,outgoing:r.credit,closing:r.closing})));
+  if(report.liquidIn!==all.incoming||report.liquidOut!==all.outgoing)throw new Error('EXPLORER_RECONCILIATION');
+  return Object.freeze({from,to,all,filtered:summarize(snapshot,from,to,selected),counts:Object.freeze(counts),categories:Object.freeze([...new Set(detailed.map(r=>r.category))].sort()),liquid,trialBalanced:report.trialDebit===report.trialCredit,bankStatementVerified:false});
+}
+export function shiftActivityDate(date,delta){
+  if(delta!==-1&&delta!==1)throw new Error('EXPLORER_SHIFT');
+  return day(shift(date,delta));
 }
 export function passbook(ledger,account,from,to,{part='all'}={}){
   if(!['all','principal','interest','wallet'].includes(part))throw new Error('VIEW_PART');

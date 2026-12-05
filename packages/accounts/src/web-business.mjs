@@ -2,7 +2,7 @@ import {receiptDocument,paymentRequest,noteDraft,passbookDraft} from './document
 import {notificationCentre,messageQueue,dailyClosingSummary} from './notifications.mjs';
 import {dashboardView} from './dashboard.mjs';
 import {BusinessLedger} from './business-ledger.mjs';
-import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,activityView,activityCsv} from './business-views.mjs';
+import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,activityView,activityCsv,activityExplorer} from './business-views.mjs';
 import {FinancialCheckpointService} from '../../data/src/financial-checkpoint-service.mjs';
 import {IndexedDbCheckpointPort} from '../../data/src/indexeddb-checkpoint.mjs';
 import {IndexedDbRecoveryJournal} from '../../data/src/indexeddb-recovery-journal.mjs';
@@ -50,6 +50,7 @@ export async function openWebBusiness({name,owner,key,gate,session}){
           return service.commit(commands,revision,anchor);
         }});
       },
+      activityExplorer:(a,filters)=>read(a,b=>activityExplorer(b,filters)),
       documents:(a,customer,filters)=>read(a,b=>b.documents(customer,filters)),
       document:(a,customer,id)=>read(a,b=>b.document(customer,id)),
       receiptDocument:(a,customer,id)=>read(a,b=>receiptDocument(b,customer,id)),
@@ -66,6 +67,11 @@ export async function openWebBusiness({name,owner,key,gate,session}){
       settlement:(a,id,date)=>read(a,b=>b.settlement(id,date)),
       correctionPreview:(a,id)=>read(a,b=>receiptCorrectionPreview(b,id)),
       reminders:(a,d)=>read(a,b=>reminderPreview(b,d)),report:(a,from,to)=>read(a,b=>b.report(from,to)),
+      async prepareActivityCsv(anchor,filters){
+        const state=await read(anchor,b=>activityCsv(activityExplorer(b,filters).filtered));
+        const digest=await sha(['business-activity-csv-v1',name,owner,anchor,state.data]);guard();
+        return Object.freeze({digest,download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return new Blob([state.data],{type:'text/csv;charset=utf-8'});}});
+      },
       async prepareCsv(anchor,from,to,filters){
         const state=await read(anchor,b=>activityCsv(activityView(b,from,to,filters)));
         const digest=await sha(['business-csv-v1',name,owner,anchor,state.data]);guard();
