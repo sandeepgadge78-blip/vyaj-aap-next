@@ -6,7 +6,7 @@
 "PAY","Payment","features/borrowers.js; data/borrowers-repo.js","Full/partial/past dues; payment methods; reversal/correction; quick/voice","PARTIAL_06_SAME_DAY_LATEST_ERRONEOUS_RECEIPT_VOID_VERIFIED_OTHER_CORRECTION_POLICY_PENDING","PARITY-PAY"
 "WAL","Wallet and compound","core/ledger-v16.js; features/borrowers.js","Deposit/apply; opt-in compound once/month noncash","PARTIAL_06_LINKED_WALLET_COMPOUND_CORE_VERIFIED_UI_PENDING","PARITY-WAL"
 "UDH","Udhaari","features/udhaari.js; data/udhaari-repo.js","New/edit/topup/repay/convert/passbook/promise/status","PARTIAL_06_FULL_NONCASH_CONVERSION_LIFECYCLE_VERIFIED_PARTIAL_POLICY_UI_PENDING","PARITY-UDH"
-"PROM","Promises and reminders","features/borrowers.js; reminders-fcm.js; recovery-queue.js","Edit/reopen/delete/complete; 10/4/6; WA queue; tests","PARTIAL_06_PROMISE_LIFECYCLE_REMINDER_PREVIEW_SENDER_UI_PENDING","PARITY-PROM"
+"PROM","Promises and reminders","features/borrowers.js; reminders-fcm.js; recovery-queue.js","Edit/reopen/delete/complete; 10/4/6; WA queue; tests","PARTIAL_06_REMINDER_SCHEDULE_HISTORY_MANUAL_DRAFT_QUEUE_DELIVERY_PENDING","PARITY-PROM"
 "DOC","Documents","features/borrowers-modals.js; ui/qr-offline.js","Passbook; QR; promissory note; upload/view/delete; WA","PARTIAL_06_PASSBOOK_RECEIPT_PREVIEW_DOCUMENT_QR_SHARE_PENDING","PARITY-DOC"
 "SETT","Settlement","features/foreclosure.js","Quote; pro-rata/full month; payment; close/reopen","PARTIAL_06_POSTED_BALANCE_SETTLEMENT_AND_QUOTE_VERIFIED_WAIVER_POLICY_PENDING","PARITY-SETT"
 "DAY","Daily business","features/dashboard.js","Date/filter/search; cash/noncash; totals; PDF","PARTIAL_06_DAILY_ACTIVITY_EXACT_CSV_PREVIEW_UI_PENDING","PARITY-DAY"

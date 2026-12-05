@@ -1,4 +1,5 @@
 // एकच append-only stream: ग्राहक व आर्थिक खाते जोडणे अर्धवट होऊ शकत नाही.
+import {clock,scheduleSlots,noticeKey,messageKey} from './notification-policy.mjs';
 import {CustomerDirectory} from '../../../dist/customers/directory.js';
 import {UnifiedLedger} from '../../../dist/finance/unified.js';
 import {calendarDay,money} from '../../../dist/finance/core.js';
@@ -39,6 +40,10 @@ function checked(c,owner){
     case 'close-account':case 'reopen-account':case 'recycle-account':case 'restore-account':exact(c,[...common,'account']);id(c.account);break;
     case 'link-guarantor':case 'unlink-guarantor':exact(c,[...common,'account','guarantor']);id(c.account);id(c.guarantor);break;
     case 'promise-create':case 'promise-edit':exact(c,[...common,'promise','account','dueDate','note']);id(c.promise);id(c.account);day(c.dueDate);text(c.note,4000);break;
+    case 'notice-mark':exact(c,[...common,'promise','generation','slotDate','slotTime','time','status']);id(c.promise);id(c.generation);day(c.slotDate);clock(c.slotTime);clock(c.time);
+      if(!['acknowledged','dismissed'].includes(c.status))throw new Error('NOTICE_STATUS');break;
+    case 'message-mark':exact(c,[...common,'messageType','target','generation','contactGeneration','status']);id(c.target);id(c.generation);id(c.contactGeneration);
+      if(!['promise','receipt'].includes(c.messageType)||!['confirmed','pending'].includes(c.status))throw new Error('MESSAGE_STATUS');break;
     case 'promise-complete':case 'promise-reopen':case 'promise-cancel':exact(c,[...common,'promise']);id(c.promise);break;
     default:throw new Error('BUSINESS_KIND');
   }
@@ -46,7 +51,7 @@ function checked(c,owner){
   return c;
 }
 class Projection{
-  constructor(owner){this.owner=owner;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger(true);this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.events=new Map();this.last='';this.locked='';}
+  constructor(owner){this.owner=owner;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger(true);this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.contactGenerations=new Map();this.notices=new Map();this.messageMarks=new Map();this.receipts=new Map();this.events=new Map();this.last='';this.locked='';}
   account(key){const a=this.accounts.get(id(key));if(!a)throw new Error('BUSINESS_ACCOUNT_UNKNOWN');return a;}
   active(key){const a=this.account(key);if(a.status!=='active')throw new Error('BUSINESS_ACCOUNT_INACTIVE');return a;}
   balance(a,ym){
@@ -54,13 +59,32 @@ class Projection{
     const v=this.finance.udhaari(a.id);if(!v)throw new Error('BUSINESS_RECONCILIATION');
     return {principal:v.outstanding,due:0n,wallet:0n,udhaari:v};
   }
+  draft(type,target){
+    let account,generation,event;
+    if(type==='promise'){
+      const p=this.promises.get(target);if(!p||p.status!=='pending')return null;
+      account=this.active(p.account);generation=p.generation;event=p;
+    }else if(type==='receipt'){
+      const r=this.receipts.get(target);if(!r||r.voided)return null;
+      account=this.account(r.account);if(account.status==='recycled')return null;
+      generation=target;event=r;
+    }else throw new Error('MESSAGE_TYPE');
+    const profile=this.directory.get(account.customer),contactGeneration=this.contactGenerations.get(account.customer);
+    if(!profile||!profile.mobile||!contactGeneration)return null;
+    const key=messageKey(type,target,generation,contactGeneration);
+    return Object.freeze({key,type,target,generation,contactGeneration,customer:account.customer,account:account.id,recipient:profile.mobile,
+      name:profile.name,event,status:this.messageMarks.get(key)?.status??'pending'});
+  }
   apply(c,w){
     if(this.events.has(c.id))throw new Error('BUSINESS_DUPLICATE_LOG');
     if(c.date<this.last)throw new Error('BUSINESS_DATE_ORDER');
     switch(c.kind){
       case 'profile':
         if(c.event.owner!==this.owner)throw new Error('BUSINESS_OWNER');
-        this.directory.commit([c.event],this.directory.revision);break;
+        this.directory.commit([c.event],this.directory.revision);
+        if(c.event.kind==='create')this.contactGenerations.set(c.event.profile.id,c.id);
+        if(c.event.kind==='edit')this.contactGenerations.set(c.event.target,c.id);
+        break;
       case 'open-account':{
         if(this.directory.get(c.customer)?.role!=='customer')throw new Error('BUSINESS_CUSTOMER_REQUIRED');
         const e=c.event;
@@ -90,7 +114,9 @@ class Projection{
         if([...this.promises.values()].some(p=>p.account===a.id&&p.status==='pending'))throw new Error('BUSINESS_PENDING_PROMISE');
         this.finance.commit([e],this.finance.revision);
         const b=this.balance(a,c.date.slice(0,7));if(b.principal!==0n||b.due!==0n||b.wallet!==0n)throw new Error('BUSINESS_NONZERO');
-        this.accounts.set(a.id,Object.freeze({...a,status:'closed',settlementId:c.id,settledOn:c.date}));break;
+        this.accounts.set(a.id,Object.freeze({...a,status:'closed',settlementId:c.id,settledOn:c.date}));
+        if(e.received>0n)this.receipts.set(c.id,Object.freeze({account:e.loan,date:c.date,received:e.received,medium:e.medium,voided:false}));
+        break;
       }
       case 'finance':{
         const e=c.event;
@@ -100,6 +126,13 @@ class Projection{
         if(e.kind==='udhaari'){if(this.active(e.command.account).type!=='udhaari')throw new Error('BUSINESS_ACCOUNT_TYPE');}
         this.finance.commit([e],this.finance.revision);
         if(e.kind==='lock')this.locked=e.through;
+        if(e.kind==='collect'&&e.command.kind==='payment'||e.kind==='udhaari'&&e.command.kind==='repay'){
+          const cmd=e.command;this.receipts.set(c.id,Object.freeze({account:e.loan??cmd.account,date:c.date,received:cmd.amount,medium:cmd.medium,voided:false}));
+        }
+        if(e.kind==='void-payment'){
+          const original=this.receipts.get(e.target);if(!original)throw new Error('NOTICE_RECEIPT');
+          this.receipts.set(e.target,Object.freeze({...original,voided:true}));
+        }
         break;
       }
       case 'rename-account':{
@@ -127,13 +160,27 @@ class Projection{
       case 'promise-create':case 'promise-edit':{
         this.active(c.account);const previous=this.promises.get(c.promise);
         if(c.kind==='promise-create'?previous!==undefined:(!previous||previous.account!==c.account||previous.status!=='pending'))throw new Error('BUSINESS_PROMISE_STATE');
-        this.promises.set(c.promise,Object.freeze({id:c.promise,account:c.account,dueDate:c.dueDate,note:c.note,status:'pending'}));break;
+        this.promises.set(c.promise,Object.freeze({id:c.promise,account:c.account,dueDate:c.dueDate,note:c.note,status:'pending',generation:c.id,scheduledFrom:c.date}));break;
+      }
+      case 'notice-mark':{
+        const p=this.promises.get(c.promise),key=noticeKey(c.promise,c.generation,c.slotDate,c.slotTime);
+        if(!p||!scheduleSlots(p).some(s=>s.key===key)||c.slotDate+'T'+c.slotTime>c.date+'T'+c.time)throw new Error('NOTICE_STALE_OR_FUTURE');
+        if(this.notices.has(key))throw new Error('NOTICE_ALREADY_MARKED');
+        const last=[...this.notices.values()].at(-1);
+        if(last&&c.date+'T'+c.time<last.markedDate+'T'+last.markedTime)throw new Error('NOTICE_CLOCK_REWIND');
+        this.notices.set(key,Object.freeze({key,promise:c.promise,generation:c.generation,date:c.slotDate,time:c.slotTime,status:c.status,markedDate:c.date,markedTime:c.time,id:c.id}));break;
+      }
+      case 'message-mark':{
+        const draft=this.draft(c.messageType,c.target);
+        if(!draft||draft.generation!==c.generation||draft.contactGeneration!==c.contactGeneration)throw new Error('MESSAGE_STALE');
+        if(draft.status===c.status)throw new Error('MESSAGE_ALREADY_MARKED');
+        this.messageMarks.set(draft.key,Object.freeze({key:draft.key,type:c.messageType,target:c.target,generation:c.generation,contactGeneration:c.contactGeneration,status:c.status,date:c.date,id:c.id}));break;
       }
       case 'promise-complete':case 'promise-reopen':case 'promise-cancel':{
         const p=this.promises.get(c.promise);if(!p)throw new Error('BUSINESS_PROMISE_UNKNOWN');
         const reopen=c.kind==='promise-reopen';this.active(p.account);
         if(reopen?p.status==='pending':p.status!=='pending')throw new Error('BUSINESS_PROMISE_STATE');
-        this.promises.set(p.id,Object.freeze({...p,status:reopen?'pending':c.kind==='promise-complete'?'completed':'cancelled'}));break;
+        this.promises.set(p.id,Object.freeze({...p,status:reopen?'pending':c.kind==='promise-complete'?'completed':'cancelled',...(reopen?{generation:c.id,scheduledFrom:c.date}:{})}));break;
       }
     }
     this.events.set(c.id,w);this.last=c.date;
@@ -221,6 +268,11 @@ export class BusinessLedger{
   collection(key,ym){
     month(ym);const a=this.#p.account(key);if(a.type!=='loan')throw new Error('BUSINESS_ACCOUNT_TYPE');
     return this.#p.finance.collection(key,ym);
+  }
+  noticeHistory(){return Object.freeze([...this.#p.notices.values()]);}
+  messageHistory(){return Object.freeze(this.history().filter(c=>c.kind==='message-mark').map(c=>Object.freeze({id:c.id,date:c.date,type:c.messageType,target:c.target,generation:c.generation,contactGeneration:c.contactGeneration,status:c.status})));}
+  messageDrafts(){
+    return Object.freeze([...this.#p.promises.keys()].map(k=>this.#p.draft('promise',k)).concat([...this.#p.receipts.keys()].map(k=>this.#p.draft('receipt',k))).filter(Boolean));
   }
   entries(){return this.#p.finance.entries();}
   report(from,to){return this.#p.finance.report(from,to);}

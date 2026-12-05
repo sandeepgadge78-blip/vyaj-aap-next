@@ -1,10 +1,11 @@
+import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} from './packages/accounts/src/notifications.mjs';
 import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
 import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
 import {parseRate} from './dist/finance/core.js';
 const owner='demo',date='2026-12-05',b=new BusinessLedger(owner);
 const base=(id,kind)=>({owner,id,date,kind});
-const profile=(id,target,name,role='customer')=>({...base(id,'profile'),event:{owner,id,date,kind:'create',profile:{id:target,role,name,mobile:'',jobType:'govt',companyDept:'नमुना विभाग',retirementDate:'',note:'प्रात्यक्षिक',guarantorText:'',extraGuarantorsText:''}}});
+const profile=(id,target,name,role='customer')=>({...base(id,'profile'),event:{owner,id,date,kind:'create',profile:{id:target,role,name,mobile:target==='C1'?'0000000001':target==='C2'?'0000000002':'',jobType:'govt',companyDept:'नमुना विभाग',retirementDate:'',note:'प्रात्यक्षिक',guarantorText:'',extraGuarantorsText:''}}});
 const open=(id,customer,loan,principal)=>({...base(id,'open-account'),customer,label:'नमुना कर्ज '+loan,event:{id,date,kind:'open-loan',loan,principal,terms:{rate:parseRate('10'),period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null},medium:'cash',compoundEnabled:false}});
 const assess=(id,loan)=>({...base(id,'finance'),event:{id,date,kind:'assess',loan}});
 const payment={...base('pay1','finance'),event:{id:'pay1',date,kind:'collect',loan:'L1',effectiveMonth:null,command:{id:'pay1',date,kind:'payment',amount:150000n,medium:'upi',split:{principal:0n,dues:[{month:'2026-12',amount:150000n}]},advance:0n}}};
@@ -16,7 +17,7 @@ const $=id=>document.getElementById(id);
 const el=(tag,value,cls)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=value;return n;};
 const rupees=v=>v===null?'—':'₹'+formatPaise(v);
 const tabs=[['ledger','हिशोब'],['terms','मुद्दल / दर'],['promises','वायदे / संपर्क'],['tools','साधने']];
-let tab='ledger',selected='C1',sequence=0,privateMode=false,dashboardOpen=true,widgets=widgetLayout();
+let tab='ledger',selected='C1',sequence=0,privateMode=false,dashboardOpen=true,noticeOpen=false,widgets=widgetLayout();
 const filterIds=['query','job','status','type','payment','alert','sort'];
 const labels={balances:'व्यवसाय शिल्लक',progress:'व्याज वसुली',alerts:'सूचना',customers:'ग्राहक सूची',cash:'Cash / Bank'};
 const signalLabels={'overdue':'वायदा मुदत उलटली','today':'आज वायदा','tomorrow':'उद्या वायदा','past-dues':'मागील व्याज बाकी','unassessed':'व्याज नोंद नाही'};
@@ -76,9 +77,40 @@ function renderDashboard(){
  };
  for(const w of widgets)if(w.visible){const n=values[w.id]();n.dataset.widget=w.id;$('dashboard-content').append(n);}
 }
+function renderNotice(){
+ $('notice-content').replaceChildren();$('notice-centre').hidden=privateMode||!noticeOpen;
+ if(privateMode||!noticeOpen)return;
+ const time=$('notice-time').value;
+ if(!time){$('notice-content').append(card('Reminder',['वेळ निवडा.']));return;}
+ const n=notificationCentre(b,{date,time,status:$('notice-filter').value});
+ const q=messageQueue(b,{type:$('message-type').value,status:$('message-filter').value});
+ const reminders=card('स्वयंचलित वेळापत्रक — पूर्वदर्शन',['वेळ झालेली '+n.dueCount+' · आगामी '+n.upcomingCount+' · मुदत उलटली '+n.overdue.length,'Lock-screen मजकूर: '+n.privateTitle]);
+ for(const r of n.slots){
+  const row=el('div',undefined,'customer-row');row.append(el('p',r.date+' '+r.time+' IST · '+r.status+' · '+r.promise));
+  if(r.status==='due')for(const [status,label] of [['acknowledged','पाहिले'],['dismissed','Dismiss']]){
+   row.append(button(label+' '+r.time,()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'notice-mark'),promise:r.promise,generation:r.generation,slotDate:r.date,slotTime:r.time,time,status}],b.revision);render();}));
+  }reminders.append(row);
+ }
+ const history=card('Notification History',n.history.length?n.history.map(h=>h.date+' '+h.time+' · '+h.status):['नोंद नाही']);
+ const drafts=card('WhatsApp Draft Queue — पाठवलेले नाही',['Pending '+q.pending,'Manual confirmation म्हणजे delivery चा पुरावा नाही.']);
+ if(!q.drafts.length)drafts.append(el('p','Draft नाही. नंबर नसेल तर संपर्क तपशीलात जोडा.'));
+ const preview=d=>{
+  const box=card(d.type==='promise'?'वायदा मसुदा':'Receipt मसुदा',[d.name,'नमुना नंबर +91 '+d.recipient,d.body,d.status,'प्रत्यक्ष पाठवलेले नाही']);
+  const status=d.status==='pending'?'confirmed':'pending';
+  box.append(button(status==='confirmed'?'Manual confirmation नोंदवा':'Reset confirmation',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'message-mark'),messageType:d.type,target:d.target,generation:d.generation,contactGeneration:d.contactGeneration,status}],b.revision);render();}));
+  drafts.append(box);
+ };
+ if(q.next)drafts.append(button('Next pending draft',()=>preview(q.next)));
+ for(const d of q.drafts){const row=el('div',undefined,'customer-row');row.append(el('p',d.name+' · '+d.type+' · '+d.status),button('मसुदा पाहा '+d.target,()=>preview(d)));drafts.append(row);}
+ const messageHistory=card('Manual Message History',q.history.length?q.history.map(h=>h.date+' · '+h.type+' · '+h.target+' · '+h.status):['नोंद नाही']);
+ const close=dailyClosingSummary(b,date);
+ const closing=card('Daily Closing Summary',['Receipt आधारित जमा '+rupees(close.actualIncoming),'Receipt आधारित खर्च '+rupees(close.actualOutgoing),'Journal शुद्ध '+rupees(close.net),'दुरुस्ती '+rupees(close.correctionNet),'आर्थिक नोंदी '+close.financialEntries,'स्वयंचलित पाठवण्याची वेळ मंजूर नाही.']);
+ const test=card('Notification Test',[]);test.append(button('Private test preview',()=>{const x=privateTestNotice();test.append(el('p',x.title+' · '+x.body));}));
+ $('notice-content').append(reminders,history,drafts,messageHistory,closing,test);
+}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
- renderDashboard();$('customer-toolbar').hidden=privateMode;
+ renderDashboard();renderNotice();$('customer-toolbar').hidden=privateMode;
  if(privateMode){$('panel').append(el('p','गोपनीयता मोड सुरू — स्क्रीनवरील ग्राहक व आर्थिक तपशील लपवले आहेत.'));return;}
  for(const [key,label] of tabs){const n=button(label,()=>{tab=key;render();});n.setAttribute('aria-pressed',String(tab===key));$('tabs').append(n);}
  if(!selected||!ym){$('panel').append(el('p','ग्राहक किंवा महिना निवडा.'));return;}
@@ -111,7 +143,11 @@ function render(){
  }
  if(tab==='terms')for(const a of v.accounts)$('panel').append(card(a.label,['मूळ मुद्दल '+rupees(a.original),'निवडलेल्या महिन्याचे मुद्दल '+rupees(a.month?.principal??null),'निवडलेल्या महिन्याचे व्याज '+rupees(a.month?.interest??null),'महिन्याची स्थिती: '+(a.month?.locked?'Locked':'Open / उपलब्ध असल्यास')]));
  if(tab==='promises'){
-  $('panel').append(card(v.profile.name,['विभाग: '+v.profile.companyDept,'टीप: '+v.profile.note]));
+  const contact=card(v.profile.name,['विभाग: '+v.profile.companyDept,'टीप: '+v.profile.note,'नमुना संपर्क: '+(v.profile.mobile||'नाही')]);
+  const label=el('label','नमुना मोबाइल क्रमांक'),input=el('input');input.type='tel';input.maxLength=32;input.value=v.profile.mobile;label.append(input);
+  const rev=b.revision,fields=Object.fromEntries(Object.entries(v.profile).filter(([k])=>!['id','role'].includes(k)));
+  contact.append(label,button('नमुना संपर्क जतन करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'profile'),event:{owner,id,date,kind:'edit',target:v.profile.id,fields:{...fields,mobile:input.value}}}],rev);render();}));
+  $('panel').append(contact);
   for(const p of v.promises){const n=card('वायदा '+p.dueDate,[p.status,p.note]);const a=el('div',undefined,'actions');
    if(p.status==='pending'){a.append(button('+3 दिवस',()=>{b.commit([{...base('demo-'+(++sequence),'promise-edit'),promise:p.id,account:p.account,dueDate:rescheduleDate(p.dueDate,3),note:p.note}],b.revision);render();}),button('पूर्ण',()=>{b.commit([{...base('demo-'+(++sequence),'promise-complete'),promise:p.id}],b.revision);render();}));}
    else a.append(button('पुन्हा सुरू',()=>{b.commit([{...base('demo-'+(++sequence),'promise-reopen'),promise:p.id}],b.revision);render();}));
@@ -136,6 +172,8 @@ for(const k of filterIds)$('dash-'+k).addEventListener(k==='query'?'input':'chan
 $('dash-reset-filter').addEventListener('click',()=>{for(const k of filterIds)$('dash-'+k).value=k==='query'?'':k==='sort'?'name':'all';renderDashboard();});
 $('widget-reset').addEventListener('click',()=>{widgets=widgetLayout();renderDashboard();});
 $('dashboard-toggle').addEventListener('click',()=>{dashboardOpen=!dashboardOpen;$('dashboard-toggle').setAttribute('aria-expanded',String(dashboardOpen));$('dashboard-toggle').textContent=dashboardOpen?'Dashboard लपवा':'Dashboard दाखवा';renderDashboard();});
+for(const id of ['notice-time','notice-filter','message-type','message-filter'])$(id).addEventListener('change',()=>{try{renderNotice();}catch(e){$('message').textContent=e.message;}});
+$('notice-toggle').addEventListener('click',()=>{noticeOpen=!noticeOpen;$('notice-toggle').setAttribute('aria-expanded',String(noticeOpen));$('notice-toggle').textContent=noticeOpen?'Reminder Centre लपवा':'Reminder Centre दाखवा';renderNotice();});
 $('privacy').addEventListener('click',()=>{
  privateMode=!privateMode;$('privacy').setAttribute('aria-pressed',String(privateMode));
  $('privacy').textContent=privateMode?'गोपनीयता मोड बंद करा':'गोपनीयता मोड';

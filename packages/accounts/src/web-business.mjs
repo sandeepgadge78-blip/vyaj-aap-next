@@ -1,3 +1,4 @@
+import {notificationCentre,messageQueue,dailyClosingSummary} from './notifications.mjs';
 import {dashboardView} from './dashboard.mjs';
 import {BusinessLedger} from './business-ledger.mjs';
 import {dayView,monthNotes,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,activityView,activityCsv} from './business-views.mjs';
@@ -48,6 +49,9 @@ export async function openWebBusiness({name,owner,key,gate,session}){
           return service.commit(commands,revision,anchor);
         }});
       },
+      notificationCentre:(a,filters)=>read(a,b=>notificationCentre(b,filters)),
+      messageQueue:(a,filters)=>read(a,b=>messageQueue(b,filters)),
+      dailyClosing:(a,date)=>read(a,b=>dailyClosingSummary(b,date)),
       dashboard:(a,filters)=>read(a,b=>dashboardView(b,filters)),
       accounts:(a,ym,f)=>read(a,b=>b.accounts(ym,f)),profiles:(a,f)=>read(a,b=>b.profiles(f)),customer360:(a,id,ym)=>read(a,b=>b.customer360(id,ym)),
       promises:(a,f)=>read(a,b=>b.promises(f)),day:(a,d,f)=>read(a,b=>dayView(b,d,f)),month:(a,ym)=>read(a,b=>monthNotes(b,ym)),

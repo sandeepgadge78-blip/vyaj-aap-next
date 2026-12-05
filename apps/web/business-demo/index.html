@@ -2,7 +2,7 @@
 <html lang="mr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>VYAJ INFINITY X — Customer 360 Demo</title><link rel="stylesheet" href="./style.css"></head>
-<body><main><header><div><h1>VYAJ INFINITY X</h1><p>Dashboard आणि Customer 360 · Phase 06E</p></div><span class="badge">Synthetic memory demo</span></header>
+<body><main><header><div><h1>VYAJ INFINITY X</h1><p>Dashboard आणि Customer 360 · Phase 06F</p></div><span class="badge">Synthetic memory demo</span></header>
 <p class="warning">फक्त नमुना व्यवहार. या screen मध्ये प्रत्यक्ष ग्राहकांचा डेटा किंवा Cloud जतन होत नाही. Page refresh केल्यास नमुना परत तयार होतो.</p>
 <div class="row"><h2>व्यवसाय Dashboard</h2><div class="actions"><button id="privacy" type="button" aria-pressed="false">गोपनीयता मोड</button><button id="dashboard-toggle" type="button" aria-expanded="true" aria-controls="dashboard">Dashboard लपवा</button></div></div>
 <section id="dashboard">
@@ -19,6 +19,15 @@
  </div>
  <details><summary>Dashboard Widgets बदल / लपवा / क्रमवारी</summary><div id="widget-options"></div><button id="widget-reset" type="button">Widgets reset</button></details>
  <div id="dashboard-content" aria-live="polite"></div>
+</section>
+<div class="row"><h2>Reminder Centre</h2><button id="notice-toggle" type="button" aria-expanded="false" aria-controls="notice-centre">Reminder Centre दाखवा</button></div>
+<section id="notice-centre" hidden>
+ <p class="muted">नमुना IST वेळ. Offline queue; प्रत्यक्ष notification किंवा WhatsApp संदेश पाठवला जात नाही.</p>
+ <div class="toolbar"><label>नमुना वेळ <input id="notice-time" type="time" value="16:00"></label>
+ <label>Reminders <select id="notice-filter"><option value="all">सर्व</option><option value="due">वेळ झालेली</option><option value="upcoming">आगामी</option><option value="history">History</option></select></label>
+ <label>Message प्रकार <select id="message-type"><option value="all">सर्व</option><option value="promise">वायदा</option><option value="receipt">Receipt</option></select></label>
+ <label>Message स्थिती <select id="message-filter"><option value="all">सर्व</option><option value="pending">Pending</option><option value="confirmed">Manual confirmation</option></select></label></div>
+ <div id="notice-content" aria-live="polite"></div>
 </section>
 <h2>ग्राहक खाते तपशील</h2><p class="muted">खाते तपशीलातील शिल्लक सध्याची आहे; Dashboard निवडलेल्या महिन्याच्या cutoff पर्यंतची आहे.</p>
 <div id="customer-toolbar" class="toolbar"><label>महिना <input id="month" type="month" value="2026-12"></label><label>ग्राहक शोध <input id="query" type="search" placeholder="मराठी / Roman / मोबाईल"></label><label>ग्राहक <select id="customer"></select></label></div>

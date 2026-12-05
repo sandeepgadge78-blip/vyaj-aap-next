@@ -83,3 +83,19 @@ test('dashboard filters, widget order/reset, privacy clears financial details an
  await page.locator('#privacy').click();assert.equal(await dash.locator('[data-widget=progress]').count(),1);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);assert.deepEqual(errors,[]);
 });
+test('reminder centre marks due slots, previews drafts, resets manual status and clears on privacy',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ await page.locator('#notice-toggle').click();const n=page.locator('#notice-content');
+ assert.match(await n.textContent(),/वेळ झालेली 2/);
+ await page.getByRole('button',{name:'पाहिले 10:00',exact:true}).click();assert.match(await n.textContent(),/वेळ झालेली 1/);assert.match(await n.textContent(),/acknowledged/);
+ await page.getByRole('button',{name:'Next pending draft'}).click();assert.match(await n.textContent(),/प्रत्यक्ष पाठवलेले नाही/);
+ await page.getByRole('button',{name:'Manual confirmation नोंदवा'}).click();assert.match(await n.textContent(),/Pending 1/);
+ await page.getByRole('button',{name:'मसुदा पाहा P1'}).click();await page.getByRole('button',{name:'Reset confirmation'}).click();assert.match(await n.textContent(),/Pending 2/);
+ await page.getByRole('button',{name:'Private test preview'}).click();assert.match(await n.textContent(),/स्थानिक चाचणी पूर्वदर्शन/);
+ await page.getByRole('button',{name:'वायदे / संपर्क'}).click();
+ await page.locator('#panel input[type=tel]').evaluate(el=>{el.value='0000000003';el.dispatchEvent(new Event('input'));});
+ await page.getByRole('button',{name:'नमुना संपर्क जतन करा'}).click();assert.match(await page.locator('#panel').textContent(),/0000000003/);
+ await page.locator('#privacy').click();assert.equal(await n.textContent(),'');assert.equal(await page.locator('#panel input[type=tel]').count(),0);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);assert.deepEqual(errors,[]);
+});

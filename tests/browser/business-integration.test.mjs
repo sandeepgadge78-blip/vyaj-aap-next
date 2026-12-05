@@ -25,6 +25,7 @@ async function open(f,suffix='a',bytes=f.data.bytes){
    correction:(anchor,id)=>service.correctionPreview(anchor,id),
    settlement:(anchor,id)=>service.settlement(anchor,id,"2026-12-05"),receipt:(anchor,id)=>service.receipt(anchor,id),
    dashboard:(anchor,filters)=>service.dashboard(anchor,filters),
+   notices:(anchor,filters)=>service.notificationCentre(anchor,filters),messages:(anchor,filters)=>service.messageQueue(anchor,filters),dailyClosing:(anchor,date)=>service.dailyClosing(anchor,date),
    recover:async (anchor,approved)=>service.resumeRecovery(anchor,approved?await permit('restore',anchor):{}),
    async export(secret,anchor,approved=true){backup=await service.prepareBackup(secret,anchor);const blob=backup.download(approved?await permit('export',backup.digest):{});return [...new Uint8Array(await blob.arrayBuffer())];},
    async restore(bytes,secret,approved=true){restore=await service.previewRestore(new Blob([Uint8Array.from(bytes)]),secret);return restore.apply(approved?await permit('restore',restore.digest):{});},
@@ -128,4 +129,22 @@ test('encrypted dashboard is owner session/anchor guarded and historical reads d
  const historical=await f.call(p,'dashboard',r.anchor,{month:'2026-11',asOf:'2026-12-05'});assert.equal(historical.data.balances.customers,0);assert.equal(historical.data.revision,0n);
  await assert.rejects(f.call(p,'dashboard',i.anchor,filters),/ANCHOR_CONFLICT/);
  await f.call(p,'lock');await assert.rejects(f.call(p,'dashboard',r.anchor,filters),/SESSION_DENIED/);
+});
+test('encrypted reminder and manual message history persist through restore with anchor and session checks',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize');
+ const person={...profile,event:{...profile.event,profile:{...profile.event.profile,mobile:'0000000001'}}};
+ const pr={owner,id:'pr',date,kind:'promise-create',promise:'pr',account:'l',dueDate:'2026-12-08',note:'private'};
+ const a=await f.call(p,'commit',[person,loan,pr],0n,i.anchor),filters={date,time:'16:00'};
+ const n=(await f.call(p,'notices',a.anchor,filters)).data;assert.equal(n.dueCount,2);
+ const r=n.slots[0],draft=(await f.call(p,'messages',a.anchor,{status:'pending'})).data.next;
+ const ack={owner,id:'ack',date,kind:'notice-mark',promise:r.promise,generation:r.generation,slotDate:r.date,slotTime:r.time,time:'16:00',status:'acknowledged'};
+ const msg={owner,id:'msg',date,kind:'message-mark',messageType:draft.type,target:draft.target,generation:draft.generation,contactGeneration:draft.contactGeneration,status:'confirmed'};
+ const b=await f.call(p,'commit',[ack,msg],a.revision,a.anchor);assert.equal((await f.call(p,'notices',b.anchor,filters)).data.dueCount,1);
+ assert.equal((await f.call(p,'messages',b.anchor,{status:'confirmed'})).data.drafts[0].deliveryVerified,false);
+ await assert.rejects(f.call(p,'notices',a.anchor,filters),/ANCHOR_CONFLICT/);
+ const secret='ae'.repeat(32),file=await f.call(p,'export',secret,b.anchor),q=await open(f,'notices',Array(32).fill(6)),restored=await f.call(q,'restore',file,secret);
+ assert.deepEqual((await f.call(q,'notices',restored.anchor,filters)).data,(await f.call(p,'notices',b.anchor,filters)).data);
+ assert.deepEqual((await f.call(q,'messages',restored.anchor,{status:'all'})).data,(await f.call(p,'messages',b.anchor,{status:'all'})).data);
+ assert.equal((await f.call(q,'dailyClosing',restored.anchor,date)).data.automaticSend,false);
+ await f.call(q,'lock');await assert.rejects(f.call(q,'messages',restored.anchor,{status:'all'}),/SESSION_DENIED/);
 });
