@@ -224,8 +224,56 @@ test('06L presentation persists, Guardian compares redacted history and privacy 
  await page.locator('#guardian-toggle').click();assert.match(await page.locator('#guardian').textContent(),/PASS: current reconciliation/);
  await page.getByRole('button',{name:'Comparison',exact:true}).click();await page.getByRole('button',{name:'Review snapshot'}).click();
  assert.match(await page.locator('#guardian').textContent(),/65000\.00/);assert.match(await page.locator('#guardian').textContent(),/Historical snapshot/);
- await page.getByRole('button',{name:'Crash monitor',exact:true}).click();await page.evaluate(()=>window.dispatchEvent(new ErrorEvent('error',{message:'private synthetic error'})));
+ await page.getByRole('button',{name:'Crash monitor',exact:true}).click();await page.evaluate(()=>window.dispatchEvent(new window.ErrorEvent('error',{message:'private synthetic error'})));
  await page.getByRole('button',{name:'Refresh crash counts'}).click();assert.match(await page.locator('#guardian').textContent(),/uncaught errors: 1/);assert(! (await page.locator('#guardian').textContent()).includes('private synthetic error'));
  await page.locator('#privacy').click();assert.equal(await page.locator('#guardian').textContent(),'');assert.equal(await page.locator('#settings').textContent(),'');
  assert(!await page.locator('#guardian-toggle').isVisible());assert.deepEqual(errors,[]);
+});
+test('Phase 06 secure UI reuses ledger forms, commits before display, PIN and lock enforce retained head',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(url+'/?secure=1');
+ const key='ab'.repeat(32),pin='142857',login=async(mode,anchor='')=>{
+  await page.locator('#secure-mode').selectOption(mode);await page.locator('#secure-anchor').evaluate((n,v)=>{n.value=v;n.dispatchEvent(new Event('input'));},anchor);assert.equal(await page.locator('#secure-anchor').inputValue(),anchor);
+  await page.locator('#secure-key').fill(key);await page.locator('#secure-pin').fill(pin);await page.locator('#secure-open').click();
+ };
+ assert(!await page.locator('#business-content').isVisible());
+ await login('initialize');await page.locator('#secure-controls').waitFor();const empty=await page.locator('#secure-head').inputValue();assert.match(empty,/^[a-f0-9]{64}$/);
+ await page.locator('#secure-seed').click();await page.locator('#summary .metric').first().waitFor();
+ const seed=await page.locator('#secure-head').inputValue();assert.notEqual(seed,empty);
+ await page.getByRole('button',{name:'वायदे / संपर्क'}).click();await page.getByRole('button',{name:'+3 दिवस'}).click();
+ await page.getByText('वायदा 2026-12-11',{exact:true}).waitFor({state:'attached'});const changed=await page.locator('#secure-head').inputValue();assert.notEqual(changed,seed);
+ await page.locator('#secure-lock').click();assert(!await page.locator('#business-content').isVisible());assert.equal(await page.locator('#summary').textContent(),'');assert.equal(await page.locator('#secure-key').inputValue(),'');
+ await login('resume',seed);await page.waitForFunction(()=>document.getElementById('secure-status').textContent.startsWith('Stopped:'),{},{timeout:5000});assert(!await page.locator('#business-content').isVisible());
+ await login('resume',changed);await page.locator('#business-content').waitFor();
+ await page.getByRole('button',{name:'वायदे / संपर्क'}).click();assert.match(await page.locator('#panel').textContent(),/2026-12-11/);
+ await page.locator('#secure-backups').click();await page.getByRole('button',{name:'Save Manual backup'}).waitFor();
+ await page.getByLabel('Separate backup recovery key').fill('cd'.repeat(32));
+ page.once('dialog',d=>d.accept(pin));await page.getByRole('button',{name:'Save Manual backup'}).click();
+ await page.waitForFunction(()=>document.getElementById('secure-vault').textContent.includes('Copies: 1'),{},{timeout:5000});
+ const download=page.waitForEvent('download');page.once('dialog',d=>d.accept(pin));await page.getByRole('button',{name:'Download encrypted archive'}).click();assert.match((await download).suggestedFilename(),/\.vyaj$/);
+ await page.locator('#secure-logout').click();await page.locator('#secure-login').waitFor();assert.equal(await page.locator('#secure-vault').textContent(),'');assert(!await page.locator('#business-content').isVisible());assert.deepEqual(errors,[]);
+});
+
+test('Phase 06 scoped report UI and annual analytics retain whole-business master report',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);await page.locator('#summary .metric').first().waitFor();
+ await page.locator('#master-shortcut').click();const report=page.locator('[data-master-report]');assert.equal(await report.locator('tbody tr').count(),3);
+ await report.getByLabel('Report scope').selectOption('customer:C1');assert.equal(await report.locator('tbody tr').count(),1);
+ await report.getByLabel('Report scope').selectOption('guarantor:G1');assert.equal(await report.locator('tbody tr').count(),1);
+ await report.getByLabel('Report scope').selectOption('all');assert.equal(await report.locator('tbody tr').count(),3);
+ await page.locator('#annual-shortcut').click();assert.match(await page.locator('[data-annual-report]').textContent(),/Accrual result/);
+});
+test('Phase 06 integrated navigation modes and repeated Back do not resurrect screens',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);await page.locator('#summary .metric').first().waitFor();
+ await page.locator('#nav-mode').selectOption('business');assert.equal(await page.locator('#nav-bar button').count(),5);
+ const length=await page.evaluate(()=>window.history.length);
+ await page.locator('#nav-bar').getByRole('button',{name:'Cashbook'}).click();assert.equal(await page.locator('[data-cashbook-review]').count(),1);
+ await page.locator('#nav-bar').getByRole('button',{name:'Day'}).click();
+ assert.equal(await page.evaluate(()=>window.history.length),length);
+ await page.locator('#nav-back').click();await page.waitForFunction(()=>window.history.state.kind==='base');
+ assert.equal(await page.locator('[data-cashbook-review]').count(),0);
+ assert(! (await page.locator('#panel').textContent()).includes('Activity explorer'));
+ await page.locator('#nav-mode').selectOption('advanced');assert.equal(await page.locator('#nav-bar button').count(),5);
+ await page.locator('#nav-bar').getByRole('button',{name:'Reports'}).click();assert.equal(await page.locator('[data-master-report]').count(),1);
+ await page.locator('#nav-back').click();await page.waitForFunction(()=>window.history.state.kind==='base');assert.equal(await page.locator('[data-master-report]').count(),0);
+ await page.goForward();assert.equal(await page.locator('[data-master-report]').count(),0);
 });

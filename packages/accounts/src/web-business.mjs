@@ -1,5 +1,5 @@
 import {guardianAudit,guardianCompare} from '../../guardian/src/diagnostics.mjs';
-import {masterMonthlyReport,masterMonthlyCsv} from './master-report.mjs';
+import {masterMonthlyReport,masterMonthlyCsv,scopedMonthlyReport,annualJournalReport} from './master-report.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft} from './document-workflows.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary} from './notifications.mjs';
 import {dashboardView} from './dashboard.mjs';
@@ -9,12 +9,27 @@ import {FinancialCheckpointService} from '../../data/src/financial-checkpoint-se
 import {IndexedDbCheckpointPort} from '../../data/src/indexeddb-checkpoint.mjs';
 import {IndexedDbRecoveryJournal} from '../../data/src/indexeddb-recovery-journal.mjs';
 import {copyFinancialCommands} from '../../data/src/command-copy.mjs';
+import {createLocalBackupVault} from '../../backup/src/local-backup-vault.mjs';
+import {calendarDay} from '../../../dist/finance/core.js';
 import {archiveApproval,sealArchive,openArchive} from '../../backup/src/browser-archive.mjs';
 import {checkpointAnchor,sealCheckpoint} from '../../data/src/browser-checkpoint.mjs';
 import {recoveryRecord} from '../../data/src/indexeddb-recovery-journal.mjs';
 import {inspectRecoveryCheckpoint} from '../../data/src/recovery-validation.mjs';
 
 const stream='business-integrated-v1';
+const businessDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'});
+function checkedArchive(payload,owner,restore){
+ const fields=['version','owner','stream','status','headRevision','log'];
+ if(!payload||Object.getPrototypeOf(payload)!==Object.prototype||payload.owner!==owner||payload.stream!==stream||
+    !((payload.version===1&&Object.keys(payload).length===6)||(payload.version===2&&Object.keys(payload).length===7&&Object.hasOwn(payload,'createdBusinessDate')))||
+    !fields.every(k=>Object.hasOwn(payload,k))||!['confirmed','awaiting-write','candidate-observed'].includes(payload.status)||
+    !Number.isSafeInteger(payload.headRevision)||payload.headRevision<0||!Array.isArray(payload.log)||payload.headRevision>payload.log.length)throw new Error('BUSINESS_BACKUP');
+ if(payload.version===2)calendarDay(payload.createdBusinessDate);
+ const pendingCount=payload.log.length-payload.headRevision,all=restore(payload.log);
+ if(pendingCount>64||(payload.status==='confirmed')!==(pendingCount===0))throw new Error('BUSINESS_BACKUP');
+ restore(payload.log.slice(0,payload.headRevision));
+ return {all,pendingCount,summary:Object.freeze({owner,stream,createdBusinessDate:payload.createdBusinessDate??null,status:payload.status,confirmedEvents:payload.headRevision,pendingEvents:pendingCount})};
+}
 function action(c){
   if(c.kind==='convert-account'||c.kind==='settle-account')return 'settlement';
   if(c.kind==='recycle-account'||c.kind==='document-remove')return 'delete';
@@ -31,7 +46,7 @@ function critical(commands){
 const sha=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v,(_k,x)=>typeof x==='bigint'?{$bigint:x.toString()}:x)))),b=>b.toString(16).padStart(2,'0')).join('');
 export async function openWebBusiness({name,owner,key,gate,session}){
   if(typeof name!=='string'||!/^vyaj-demo-business-[A-Za-z0-9_-]{1,60}$/.test(name)||typeof gate?.consumeCritical!=='function')throw new Error('BUSINESS_CONFIG');
-  let closed=false;
+  let closed=false;const vaults=new Set();
   const guard=()=>{if(closed)throw new Error('BUSINESS_CLOSED');return gate.assert(session,owner);};guard();
   const port=await IndexedDbCheckpointPort.open(name);
   try{
@@ -40,7 +55,27 @@ export async function openWebBusiness({name,owner,key,gate,session}){
     const scopedGate={assert:(s,o)=>{guard();return gate.assert(s,o);},consumeCritical:(...args)=>{guard();return gate.consumeCritical(...args);}};
     const service=new FinancialCheckpointService({port,journal,restore,gate:scopedGate,owner,stream,key,session});
     async function read(anchor,select){guard();const state=await service.read(anchor);const b=restore(state.log);const data=select(b);guard();return Object.freeze({revision:state.revision,anchor:state.anchor,data});}
+    async function backupPayload(expectedHeadAnchor,dated=false){
+      guard();const {row,entry}=await port.snapshot(owner,stream);
+      const record=recoveryRecord(entry);if(record.head.anchor!==expectedHeadAnchor)throw new Error('ANCHOR_CONFLICT');
+      const state=await inspectRecoveryCheckpoint(record,row,owner,stream,key,restore);guard();
+      return {version:dated?2:1,owner,stream,status:state.status,headRevision:record.head.revision,log:state.log,...(dated?{createdBusinessDate:businessDay.format(new Date())}:{})};
+    }
     return Object.freeze({
+      // trusted composition root only; never accept a head read from the same database as external proof.
+      async projection(anchor){guard();const state=await service.read(anchor);guard();return Object.freeze({revision:state.revision,anchor:state.anchor,log:state.log});},
+      openVault(getTrustedAnchor){
+        guard();if(typeof getTrustedAnchor!=='function'||vaults.size)throw new Error('BUSINESS_VAULT_CONFIG');
+        const vault=createLocalBackupVault({name,owner,stream,gate:scopedGate,session,autoPromoteMonthly:false,
+          snapshot:async()=>backupPayload(await getTrustedAnchor(),true),
+          seal:async(payload,secret)=>{checkedArchive(payload,owner,restore);return sealArchive(payload,secret);},
+          verify:async(file,secret)=>{const {payload,fingerprint}=await openArchive(file,secret,owner,stream);const {summary}=checkedArchive(payload,owner,restore);guard();return {summary,fingerprint,log:payload.log};}});
+        vaults.add(vault);
+        // Permanent finalization & cleanup deliberately unavailable: closure/independent destination proof pending.
+        return Object.freeze({prepareSchedule:vault.prepareSchedule,stop:vault.stop,prepareConfigureRetention:vault.prepareConfigureRetention,
+          prepareSaveCopy:vault.prepareSaveCopy,listEntries:vault.listEntries,status:vault.status,prepareDownload:vault.prepareDownload,
+          prepareDriveUpload:vault.prepareDriveUpload,driveUploadStatus:vault.driveUploadStatus});
+      },
       initialize(){guard();return service.initialize();},enrollExistingEmpty(){guard();return service.enrollExistingEmpty();},
       inspectRecovery(){guard();return service.inspectRecovery();},resumeRecovery(anchor,permit){guard();return service.resumeRecovery(anchor,permit);},
       async prepareCommit(events,revision,anchor){
@@ -53,6 +88,13 @@ export async function openWebBusiness({name,owner,key,gate,session}){
         }});
       },
       masterReport:(a,month,asOf)=>read(a,b=>masterMonthlyReport(b,month,asOf)),
+      scopedReport:(a,month,asOf,scope)=>read(a,b=>scopedMonthlyReport(b,month,asOf,scope)),
+      annualReport:(a,year,asOf)=>read(a,b=>annualJournalReport(b,year,asOf)),
+      async prepareScopedCsv(anchor,month,asOf,scope){
+        const state=await read(anchor,b=>masterMonthlyCsv(scopedMonthlyReport(b,month,asOf,scope)));
+        const digest=await sha(['business-scoped-csv-v1',name,owner,anchor,state.data]);guard();
+        return Object.freeze({digest,download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return new Blob([state.data],{type:'text/csv;charset=utf-8'});}});
+      },
       async prepareMasterCsv(anchor,month,asOf){
         const state=await read(anchor,b=>masterMonthlyCsv(masterMonthlyReport(b,month,asOf)));
         const digest=await sha(['business-master-csv-v1',name,owner,anchor,state.data]);guard();
@@ -88,22 +130,15 @@ export async function openWebBusiness({name,owner,key,gate,session}){
         return Object.freeze({digest,download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return new Blob([state.data],{type:'text/csv;charset=utf-8'});}});
       },
       async prepareBackup(secret,expectedHeadAnchor){
-        guard();const {row,entry}=await port.snapshot(owner,stream);
-        const record=recoveryRecord(entry);if(record.head.anchor!==expectedHeadAnchor)throw new Error('ANCHOR_CONFLICT');
-        const state=await inspectRecoveryCheckpoint(record,row,owner,stream,key,restore);guard();
-        const payload={version:1,owner,stream,status:state.status,headRevision:record.head.revision,log:state.log};
+        const payload=await backupPayload(expectedHeadAnchor);
         const {file,fingerprint}=await sealArchive(payload,secret);
         const digest=await archiveApproval('export',name,owner,stream,fingerprint);guard();
-        return Object.freeze({digest,fingerprint,revision:state.log.length,pending:state.log.length-record.head.revision,
+        return Object.freeze({digest,fingerprint,revision:payload.log.length,pending:payload.log.length-payload.headRevision,
           download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return file;}});
       },
       async previewRestore(file,secret){
         guard();const {payload,fingerprint}=await openArchive(file,secret,owner,stream);guard();
-        if(!payload||Object.keys(payload).length!==6||payload.version!==1||payload.owner!==owner||payload.stream!==stream||
-          !['confirmed','awaiting-write','candidate-observed'].includes(payload.status)||!Number.isSafeInteger(payload.headRevision)||
-          payload.headRevision<0||!Array.isArray(payload.log)||payload.headRevision>payload.log.length)throw new Error('BUSINESS_BACKUP');
-        const all=restore(payload.log),pendingCount=payload.log.length-payload.headRevision;
-        if(pendingCount>64||(payload.status==='confirmed')!==(pendingCount===0))throw new Error('BUSINESS_BACKUP');
+        const {all,pendingCount}=checkedArchive(payload,owner,restore);
         const headLog=payload.log.slice(0,payload.headRevision);restore(headLog);
         const base=await sealCheckpoint(owner,stream,headLog,key),head={revision:base.revision,anchor:await checkpointAnchor(base)};
         let pending=null;
@@ -117,7 +152,7 @@ export async function openWebBusiness({name,owner,key,gate,session}){
           guard();return Object.freeze({anchor:head.anchor,pendingAnchor:pending?.anchor??null,status:result.status});
         }});
       },
-      close(){if(!closed){closed=true;port.close();}}
+      close(){if(!closed){closed=true;for(const vault of vaults)vault.close();vaults.clear();port.close();}}
     });
   }catch(e){port.close();throw e;}
 }

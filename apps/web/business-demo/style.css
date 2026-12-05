@@ -16,3 +16,5 @@
 :root[data-density=compact] :is(.card,.metric){padding:8px}
 :root[data-density=ultra] main{max-width:1380px}
 #settings label,#guardian label{display:grid;gap:4px;margin:8px 0}
+#secure-shell label,#secure-vault label{display:grid;gap:4px;margin:8px 0}#secure-head{width:100%;font-family:monospace}#secure-shell a,#memory-warning a{color:inherit;text-decoration:underline}
+@media print{body.print-draft #secure-shell{display:none!important}}

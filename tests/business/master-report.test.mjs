@@ -23,3 +23,18 @@ test('13-column master report exact historic account rows, mixed loan and udhaar
  assert.equal(masterMonthlyReport(b,'2027-01','2027-01-02').totals.pastDue,350000n);
  assert.throws(()=>masterMonthlyReport(b,'2027-02','2027-01-02'),/MASTER_FUTURE/);
 });
+test('scoped report stable customer and guarantor IDs, historic links and annual journal reconciliation',async()=>{
+ const {scopedMonthlyReport,annualJournalReport}=await import('../../packages/accounts/src/master-report.mjs');
+ const b=new BusinessLedger(owner),g=profile('gp','g','Guarantor');g.event.profile.role='guarantor';
+ b.commit([profile('p','c','Customer'),profile('p2','c2','Customer'),g,open,assess,pay,ud,{...base('link','link-guarantor'),account:'l',guarantor:'g'}],0n);
+ const c=scopedMonthlyReport(b,'2026-12','2026-12-05',{role:'customer',id:'c'});
+ assert.equal(c.rows.length,2);assert.equal(c.totals.udhaari,100000n);
+ assert.equal(scopedMonthlyReport(b,'2026-12','2026-12-05',{role:'customer',id:'c2'}).rows.length,0);
+ const linked=scopedMonthlyReport(b,'2026-12','2026-12-05',{role:'guarantor',id:'g'});assert.equal(linked.rows.length,1);assert.equal(linked.totals.principal,4500000n);
+ b.commit([{...base('unlink','unlink-guarantor','2026-12-06'),account:'l',guarantor:'g'}],b.revision);
+ assert.equal(scopedMonthlyReport(b,'2026-12','2026-12-05',{role:'guarantor',id:'g'}).rows.length,1);
+ assert.equal(scopedMonthlyReport(b,'2026-12','2026-12-06',{role:'guarantor',id:'g'}).rows.length,0);
+ assert.throws(()=>scopedMonthlyReport(b,'2026-12','2026-12-05',{role:'guarantor',id:'c'}),/REPORT_SCOPE/);
+ const r=annualJournalReport(b,'2026','2026-12-05');assert.equal(r.rows.length,12);assert.equal(r.totals.netLiquid,-4450000n);assert.equal(r.totals.income,450000n);
+ assert.throws(()=>annualJournalReport(b,'2027','2026-12-05'),/REPORT_FUTURE/);
+});

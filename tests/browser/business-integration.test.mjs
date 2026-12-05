@@ -15,13 +15,20 @@ async function open(f,suffix='a',bytes=f.data.bytes){
   await gate.authenticate();const session=await gate.unlock('123456');
   const key=await crypto.subtle.importKey('raw',Uint8Array.from(bytes),'AES-GCM',false,['encrypt','decrypt']);
   const service=await openWebBusiness({name,owner:'demo',key,gate,session});
-  let plan,backup,restore;
+  let plan,backup,restore,vault,head;
   const permit=(action,digest)=>gate.authorizeCritical(session,action,digest,'123456');
   globalThis.app={
    initialize:()=>service.initialize(),inspect:()=>service.inspectRecovery(),lock:()=>gate.lock(),close:()=>service.close(),
    async commit(events,rev,anchor,approved=true){const copy=events.map(e=>((e.kind==='open-account'&&e.event.kind==='open-loan')||e.kind==='convert-account')?{...e,event:{...e.event,terms:{...e.event.terms,rate:parseRate('10')}}}:e);
     plan=await service.prepareCommit(copy,rev,anchor);return plan.commit(plan.action&&approved?await permit(plan.action,plan.digest):{});},
+   startVault:async(anchor,secret,approved=true)=>{head=anchor;vault??=service.openVault(()=>head);const p=await vault.prepareSchedule(secret,()=>{});return p.start(approved?await permit('export',p.digest):{});},
+   stopVault:()=>vault.stop(),
+   vaultStatus:()=>vault.status(),
+   vaultList:()=>vault.listEntries(),
+   vaultDownload:async(time,approved=true)=>{const p=await vault.prepareDownload(time);const blob=p.download(approved?await permit('export',p.digest):{});return [...new Uint8Array(await blob.arrayBuffer())];},
    master:(anchor,month,asOf)=>service.masterReport(anchor,month,asOf),
+   scoped:(anchor,month,asOf,scope)=>service.scopedReport(anchor,month,asOf,scope),annual:(anchor,year,asOf)=>service.annualReport(anchor,year,asOf),
+   scopedCsv:async(anchor,month,asOf,scope,approved=true)=>{const p=await service.prepareScopedCsv(anchor,month,asOf,scope);return p.download(approved?await permit('export',p.digest):{}).text()},
    async masterCsv(anchor,month,asOf,approved=true){const plan=await service.prepareMasterCsv(anchor,month,asOf);return plan.download(approved?await permit('export',plan.digest):{}).text();},
    activity:(anchor,filters)=>service.activityExplorer(anchor,filters),
    async activityCsv(anchor,filters,approved=true){const plan=await service.prepareActivityCsv(anchor,filters);return plan.download(approved?await permit('export',plan.digest):{}).text();},
@@ -200,4 +207,26 @@ test('06L Guardian reads encrypted anchored ledger and rejects stale anchor or l
  const v=await f.call(p,'guardianCompare',r.anchor,'2026-12-04',date);assert.equal(v.data.delta.principal,6500000n);
  await assert.rejects(f.call(p,'guardianAudit',i.anchor));
  await f.call(p,'lock');await assert.rejects(f.call(p,'guardianCompare',r.anchor,'2026-12-04',date),/SESSION_DENIED|APP_LOCKED/);
+});
+
+test('combined vault 5-hour schedule, dated archive restore, PIN and owner anchor',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor),secret='cd'.repeat(32);
+ await assert.rejects(f.call(p,'startVault',r.anchor,secret,false),/CRITICAL_DENIED/);
+ const first=await f.call(p,'startVault',r.anchor,secret);assert.equal(first.status,'saved');await f.call(p,'stopVault');
+ const second=await f.call(p,'startVault',r.anchor,secret);assert.equal(second.status,'not-due');await f.call(p,'stopVault');
+ const stat=await f.call(p,'vaultStatus');assert.equal(stat.counts.total,1);assert.equal(stat.counts['monthly-permanent'],0);
+ const list=await f.call(p,'vaultList');await assert.rejects(f.call(p,'vaultDownload',list[0].time,false),/CRITICAL_DENIED/);
+ const bytes=await f.call(p,'vaultDownload',list[0].time);const q=await open(f,'restore-vault');
+ const restored=await f.call(q,'restore',bytes,secret);assert.equal((await f.call(q,'customer',restored.anchor)).data.accounts[0].original,6500000n);
+ await assert.rejects(f.call(q,'restore',bytes,secret),/RESTORE_TARGET_OCCUPIED/);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'vaultStatus'),/SESSION_DENIED|APP_LOCKED/);
+});
+
+test('scoped and annual anchored reports, PIN-gated scoped CSV',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor),scope={role:'customer',id:'c'};
+ const c=await f.call(p,'scoped',r.anchor,'2026-12',date,scope);assert.equal(c.data.totals.principal,6500000n);
+ const annual=await f.call(p,'annual',r.anchor,'2026',date);assert.equal(annual.data.totals.netLiquid,-6500000n);
+ await assert.rejects(f.call(p,'scopedCsv',r.anchor,'2026-12',date,scope,false),/CRITICAL_DENIED/);
+ assert.match(await f.call(p,'scopedCsv',r.anchor,'2026-12',date,scope),/Scoped journal net/);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'annual',r.anchor,'2026',date),/SESSION_DENIED|APP_LOCKED/);
 });

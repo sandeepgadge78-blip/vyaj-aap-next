@@ -34,6 +34,33 @@ export function masterMonthlyCsv(report){
  const row=r=>masterCells(r).map((x,i)=>[3,4,6,7,8,10,11,12].includes(i)?x:csvCell(x)).join(',');
  const t=report.totals;
  return [masterColumns.map(csvCell).join(','),...report.rows.map(row),row({...t,name:'Grand total',mobile:'',guarantor:'',rate:'',promise:''}),
-  ['Unlinked cashbook','','','','','','','','','','',''].map(csvCell).concat(formatPaise(report.unallocatedCashbook)).join(','),
-  ['Journal net','','','','','','','','','','',''].map(csvCell).concat(formatPaise(report.journalNet)).join(',')].join('\r\n');
+  [report.scope?'Outside scope excluded':'Unlinked cashbook','','','','','','','','','','',''].map(csvCell).concat(formatPaise(report.unallocatedCashbook)).join(','),
+  [report.scope?'Scoped journal net':'Journal net','','','','','','','','','','',''].map(csvCell).concat(formatPaise(report.journalNet)).join(',')].join('\r\n');
+}
+
+// Scoped report uses stable IDs and historical links, not display-name matching.
+export function scopedMonthlyReport(ledger,month,asOf,{role,id}){
+ if(!['customer','guarantor'].includes(role)||typeof id!=='string')throw Error('REPORT_SCOPE');
+ const full=masterMonthlyReport(ledger,month,asOf),view=ledger.viewAt(full.to);
+ const profile=view.profiles({role}).find(p=>p.id===id);
+ if(!profile)throw Error('REPORT_SCOPE');
+ const ids=new Set(view.accounts(month).filter(a=>role==='customer'?a.customer===id:a.guarantors.some(g=>g.id===id)).map(a=>a.id));
+ const rows=Object.freeze(full.rows.filter(r=>ids.has(r.account))),totals=Object.freeze(Object.fromEntries(numeric.map(k=>[k,sum(rows,k)])));
+ return Object.freeze({...full,scope:Object.freeze({role,id,name:profile.name}),rows,totals,unallocatedCashbook:0n,journalNet:totals.cashbook,
+  notes:full.notes+' Scoped linked accounts only; not whole-business cashbook. Guarantor association is not legal liability.'});
+}
+// Ledger postings, not a projected cash profit or future interest.
+export function annualJournalReport(ledger,year,asOf){
+ if(typeof year!=='string'||!/^\d{4}$/.test(year))throw Error('REPORT_YEAR');
+ calendarDay(year+'-01-01');calendarDay(asOf);if(asOf<year+'-01-01')throw Error('REPORT_FUTURE');
+ const end=asOf<year+'-12-31'?asOf:year+'-12-31',view=ledger.viewAt(end),rows=[];
+ for(let m=1;m<=12;m++){
+  const ym=year+'-'+String(m).padStart(2,'0'),from=ym+'-01';if(from>end)break;
+  const last=new Date(Date.UTC(Number(year),m,0)).toISOString().slice(0,10),to=last>end?end:last;
+  const r=view.report(from,to);
+  rows.push(Object.freeze({month:ym,from,to,income:r.income,expense:r.expense,accrualResult:r.accrualResult,liquidIn:r.liquidIn,liquidOut:r.liquidOut,netLiquid:r.netLiquid}));
+ }
+ const fields=['income','expense','accrualResult','liquidIn','liquidOut','netLiquid'],totals=Object.freeze(Object.fromEntries(fields.map(k=>[k,sum(rows,k)])));
+ const whole=view.report(year+'-01-01',end);if(fields.some(k=>totals[k]!==whole[k]))throw Error('REPORT_YEAR_RECONCILE');
+ return Object.freeze({year,to:end,rows:Object.freeze(rows),totals,notes:'Posted accrual income minus expense; not cash profit, tax profit, or future estimate. Cash net separate.'});
 }

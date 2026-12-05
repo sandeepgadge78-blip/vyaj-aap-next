@@ -10,3 +10,11 @@ cp dist/customers/*.js dist/business-demo/dist/customers/
 cp packages/accounts/src/business-ledger.mjs packages/accounts/src/business-views.mjs packages/accounts/src/dashboard.mjs packages/accounts/src/notification-policy.mjs packages/accounts/src/notifications.mjs packages/accounts/src/document-workflows.mjs packages/accounts/src/qr-matrix.mjs packages/accounts/src/master-report.mjs packages/accounts/src/preferences.mjs dist/business-demo/packages/accounts/src/
 cp packages/data/src/command-copy.mjs dist/business-demo/packages/data/src/
 cp packages/guardian/src/diagnostics.mjs dist/business-demo/packages/guardian/src/
+mkdir -p dist/business-demo/packages/security/src dist/business-demo/packages/backup/src
+cp packages/accounts/src/web-business.mjs packages/accounts/src/business-session.mjs dist/business-demo/packages/accounts/src/
+cp packages/data/src/browser-checkpoint.mjs packages/data/src/financial-checkpoint-service.mjs packages/data/src/indexeddb-checkpoint.mjs packages/data/src/indexeddb-recovery-journal.mjs packages/data/src/recovery-validation.mjs dist/business-demo/packages/data/src/
+cp packages/security/src/app-lock.mjs packages/security/src/owner-session.mjs packages/security/src/demo-pin-verifier.mjs dist/business-demo/packages/security/src/
+cp packages/backup/src/browser-archive.mjs packages/backup/src/local-backup-vault.mjs packages/backup/src/drive-demo-upload.mjs dist/business-demo/packages/backup/src/
+tsc -p tsconfig.navigation.json
+mkdir -p dist/business-demo/dist/navigation
+cp dist/navigation/core.js dist/business-demo/dist/navigation/

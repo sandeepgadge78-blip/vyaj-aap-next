@@ -177,7 +177,7 @@ function pruneMonthInTx(copiesStore,clocksStore,partition,targetMonth,clock,rete
   };
 }
 
-export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,seal,verify}){
+export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,seal,verify,autoPromoteMonthly=true}){
   const partition=[owner,stream];
   const retentionKey=[...partition,'retention'];
   let connection,closed=false,generation=0,timer;
@@ -262,7 +262,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
     if(previous)prevCopy=await copyAt(handle,previous.saved);
     const today=istParts(now);
     let promotedMonth=null,promotedEntry=null;
-    if(previous&&prevCopy&&typeof verify==='function'){
+    if(autoPromoteMonthly&&previous&&prevCopy&&typeof verify==='function'){
       const prevParts=istParts(previous.saved);
       if(prevParts.month<today.month&&!prevRetention.permanent[prevParts.month]){
         const verified=await verifyCopyWithSecret(prevCopy,secret);

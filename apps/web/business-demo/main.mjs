@@ -1,27 +1,74 @@
+import {initialState,afterVerifiedUnlock,transition,bars} from './dist/navigation/core.js';
+import {BusinessSession} from './packages/accounts/src/business-session.mjs';
+import {AppLockController} from './packages/security/src/app-lock.mjs';
+import {createDemoPinVerifier} from './packages/security/src/demo-pin-verifier.mjs';
+import {createBackupRecoveryKey} from './packages/backup/src/browser-archive.mjs';
 import {loadDemoPreferences,saveDemoPreferences,presentationPreferences} from './packages/accounts/src/preferences.mjs';
 import {guardianAudit,guardianCompare} from './packages/guardian/src/diagnostics.mjs';
-import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells} from './packages/accounts/src/master-report.mjs';
+import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells,scopedMonthlyReport,annualJournalReport} from './packages/accounts/src/master-report.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} from './packages/accounts/src/notifications.mjs';
 import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
 import {activityExplorer,activityCsv,shiftActivityDate,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft,interestEstimate,emiEstimate,MAX_DOCUMENT_BYTES} from './packages/accounts/src/document-workflows.mjs';
 import {parseRupees,parseRate} from './dist/finance/core.js';
-const owner='demo',date='2026-12-05',b=new BusinessLedger(owner);
+const owner='demo',date='2026-12-05',secureMode=new URLSearchParams(location.search).get('secure')==='1';
+let b=new BusinessLedger(owner),shell=null,gate=null,verifier=null,secureActive=false,secureGeneration=0;
 const base=(id,kind)=>({owner,id,date,kind});
 const profile=(id,target,name,role='customer')=>({...base(id,'profile'),event:{owner,id,date,kind:'create',profile:{id:target,role,name,mobile:target==='C1'?'0000000001':target==='C2'?'0000000002':'',jobType:'govt',companyDept:'नमुना विभाग',retirementDate:'',note:'प्रात्यक्षिक',guarantorText:'',extraGuarantorsText:''}}});
 const open=(id,customer,loan,principal)=>({...base(id,'open-account'),customer,label:'नमुना कर्ज '+loan,event:{id,date,kind:'open-loan',loan,principal,terms:{rate:parseRate('10'),period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null},medium:'cash',compoundEnabled:false}});
 const assess=(id,loan)=>({...base(id,'finance'),event:{id,date,kind:'assess',loan}});
 const payment={...base('pay1','finance'),event:{id:'pay1',date,kind:'collect',loan:'L1',effectiveMonth:null,command:{id:'pay1',date,kind:'payment',amount:150000n,medium:'upi',split:{principal:0n,dues:[{month:'2026-12',amount:150000n}]},advance:0n}}};
-b.commit([profile('c1','C1','नमुना किरण'),profile('c2','C2','नमुना मीरा'),profile('g1','G1','नमुना जामीनदार','guarantor'),
+const seedCommands=[profile('c1','C1','नमुना किरण'),profile('c2','C2','नमुना मीरा'),profile('g1','G1','नमुना जामीनदार','guarantor'),
   open('o1','C1','L1',4500000n),open('o2','C2','L2',2000000n),
   {...base('u1','open-account'),customer:'C2',label:'नमुना उधारी',event:{id:'u1',date,kind:'udhaari',command:{id:'u1',date,kind:'open',account:'U1',amount:100000n,medium:'cash'}}},assess('a1','L1'),assess('a2','L2'),payment,
-  {...base('gl','link-guarantor'),account:'L1',guarantor:'G1'},{...base('p1','promise-create'),promise:'P1',account:'L1',dueDate:'2026-12-08',note:'नमुना वायदा'}],0n);
+  {...base('gl','link-guarantor'),account:'L1',guarantor:'G1'},{...base('p1','promise-create'),promise:'P1',account:'L1',dueDate:'2026-12-08',note:'नमुना वायदा'}];
+if(!secureMode)b.commit(seedCommands,0n);
 const $=id=>document.getElementById(id);
 const el=(tag,value,cls)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=value;return n;};
 const rupees=v=>v===null?'—':'₹'+formatPaise(v);
 const tabs=[['ledger','हिशोब'],['terms','मुद्दल / दर'],['promises','वायदे / संपर्क'],['tools','साधने']];
-let tab='ledger',selected='C1',sequence=0,privateMode=false,dashboardOpen=true,noticeOpen=false,widgets=widgetLayout();
+const navMarker='vyaj-business-demo-v1';
+let navState=secureMode?initialState():afterVerifiedUnlock(initialState()),dirty=false;
+function ensureGuard(){
+ if(privateMode||secureMode&&!secureActive)return;
+ if(history.state?.marker!==navMarker)history.replaceState({marker:navMarker,kind:'base'},'');
+ if(history.state?.kind!=='guard')history.pushState({marker:navMarker,kind:'guard'},'');
+}
+function canDiscard(){return !dirty||window.confirm('Discard unsaved changes in the open form?');}
+function returnHome(){
+ if(privateMode||secureMode&&!secureActive)return true;
+ if(!canDiscard())return false;
+ navState=transition(navState,{type:'root',id:'home'}).state;tab='ledger';settingsOpen=false;guardianOpen=false;noticeOpen=false;dashboardOpen=true;
+ $('dashboard-toggle').setAttribute('aria-expanded','true');$('dashboard-toggle').textContent='Dashboard लपवा';
+ $('settings-toggle').setAttribute('aria-expanded','false');$('guardian-toggle').setAttribute('aria-expanded','false');$('notice-toggle').setAttribute('aria-expanded','false');
+ $('notice-toggle').textContent='Reminder Centre दाखवा';render();return true;
+}
+function goRoot(root){
+ if(privateMode||secureMode&&(!secureActive||!shell.tick())||!canDiscard())return;
+ navState=transition(navState,{type:'root',id:root}).state;
+ tab='ledger';render();if(secureMode&&!secureActive)return;
+ if(root==='months')openActivity('month',$('month').value||date.slice(0,7));
+ else if(root==='day')openActivity('day',date);
+ else if(root==='new')profileEditor();
+ else if(root==='cashbook')cashbookPreview();
+ else if(root==='reports')reportPreview();
+ else if(root==='more'){settingsOpen=true;renderSettings();}
+ else if(root==='collection'||root==='udhaari'||root==='customers'){
+  dashboardOpen=true;if(root==='udhaari')$('dash-type').value='udhaari';
+  else if(root==='collection'){$('dash-type').value='loan';$('dash-payment').value='pending';}
+  else for(const k of filterIds)$('dash-'+k).value=k==='query'?'':k==='sort'?'name':'all';
+  renderDashboard();$('dashboard').scrollIntoView({block:'start'});
+ }
+ else if(root==='home'){returnHome();return;}
+ ensureGuard();
+}
+function renderNavigation(){
+ $('navigation-controls').hidden=privateMode;$('nav-bar').replaceChildren();if(privateMode)return;
+ $('nav-mode').value=navState.layout;
+ for(const root of bars[navState.layout]){const label=root[0].toUpperCase()+root.slice(1),n=el('button',label);n.type='button';n.setAttribute('aria-pressed',String(navState.screen.kind==='root'&&navState.screen.id===root));n.addEventListener('click',()=>goRoot(root));$('nav-bar').append(n);}
+}
+let tab='ledger',selected='C1',sequence=0,privateMode=secureMode,dashboardOpen=true,noticeOpen=false,widgets=widgetLayout();
 const demoStorage={getItem:key=>window.localStorage.getItem(key),setItem:(key,value)=>window.localStorage.setItem(key,value)};
 const faults={script:0,promise:0};
 window.addEventListener('error',()=>{faults.script=Math.min(9999,faults.script+1);});
@@ -42,7 +89,21 @@ const filterIds=['query','job','status','type','payment','alert','sort'];
 const labels={balances:'व्यवसाय शिल्लक',progress:'व्याज वसुली',alerts:'सूचना',customers:'ग्राहक सूची',cash:'Cash / Bank'};
 const signalLabels={'overdue':'वायदा मुदत उलटली','today':'आज वायदा','tomorrow':'उद्या वायदा','past-dues':'मागील व्याज बाकी','unassessed':'व्याज नोंद नाही'};
 const showPct=n=>n===null?'लागू नाही':Math.floor(n/100)+'.'+String(n%100).padStart(2,'0')+'%';
-const button=(caption,fn)=>{const n=el('button',caption);n.type='button';n.addEventListener('click',()=>{try{fn();$('message').textContent='';}catch(e){$('message').textContent='कृती सुरक्षितपणे थांबली: '+e.message;}});return n;};
+const button=(caption,fn)=>{const n=el('button',caption);n.type='button';n.addEventListener('click',async()=>{if(secureMode&&(!secureActive||!shell.tick()))return;try{await fn();if(!secureMode||secureActive){ensureGuard();}if(!secureMode||secureActive)$('message').textContent='';}catch(e){if(!secureMode||secureActive)$('message').textContent='कृती सुरक्षितपणे थांबली: '+e.message;else $('secure-status').textContent='Session locked. Recheck the trusted head before continuing.';}});return n;};
+const newId=()=>secureMode?'demo-'+crypto.randomUUID():'demo-'+(++sequence);
+const criticalPin=()=>window.prompt('Enter 6-digit PIN for this critical action');
+function acceptState(state){
+ if(!secureActive)throw Error('SHELL_LOCKED');
+ b=BusinessLedger.restore(owner,state.log);$('secure-head').value=state.anchor;$('secure-anchor').value=state.anchor;
+}
+async function commit(events,revision){
+ if(!secureMode){b.commit(events,revision);return;}
+ if(!secureActive)throw Error('SHELL_LOCKED');
+ const result=await shell.commit(events,revision,criticalPin);acceptState(result);
+}
+async function approveExport(text){
+ if(secureMode){await shell.authorizePresentationExport(text,criticalPin);if(!secureActive)throw Error('SHELL_LOCKED');}
+}
 function customerList(){
  if(privateMode){render();return;}
  const list=b.profiles({query:$('query').value,role:'customer'});$('customer').replaceChildren();
@@ -108,7 +169,7 @@ function renderNotice(){
  for(const r of n.slots){
   const row=el('div',undefined,'customer-row');row.append(el('p',r.date+' '+r.time+' IST · '+r.status+' · '+r.promise));
   if(r.status==='due')for(const [status,label] of [['acknowledged','पाहिले'],['dismissed','Dismiss']]){
-   row.append(button(label+' '+r.time,()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'notice-mark'),promise:r.promise,generation:r.generation,slotDate:r.date,slotTime:r.time,time,status}],b.revision);render();}));
+   row.append(button(label+' '+r.time,async ()=>{const id=newId();await commit([{...base(id,'notice-mark'),promise:r.promise,generation:r.generation,slotDate:r.date,slotTime:r.time,time,status}],b.revision);render();}));
   }reminders.append(row);
  }
  const history=card('Notification History',n.history.length?n.history.map(h=>h.date+' '+h.time+' · '+h.status):['नोंद नाही']);
@@ -117,7 +178,7 @@ function renderNotice(){
  const preview=d=>{
   const box=card(d.type==='promise'?'वायदा मसुदा':'Receipt मसुदा',[d.name,'नमुना नंबर +91 '+d.recipient,d.body,d.status,'प्रत्यक्ष पाठवलेले नाही']);
   const status=d.status==='pending'?'confirmed':'pending';
-  box.append(button(status==='confirmed'?'Manual confirmation नोंदवा':'Reset confirmation',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'message-mark'),messageType:d.type,target:d.target,generation:d.generation,contactGeneration:d.contactGeneration,status}],b.revision);render();}));
+  box.append(button(status==='confirmed'?'Manual confirmation नोंदवा':'Reset confirmation',async ()=>{const id=newId();await commit([{...base(id,'message-mark'),messageType:d.type,target:d.target,generation:d.generation,contactGeneration:d.contactGeneration,status}],b.revision);render();}));
   drafts.append(box);
  };
  if(q.next)drafts.append(button('Next pending draft',()=>preview(q.next)));
@@ -141,8 +202,8 @@ function qrGraphic(q){
 }
 function draftBox(title,body,qr){
  const n=card(title,[]),pre=el('pre',body);n.append(pre);if(qr)n.append(qrGraphic(qr));
- n.append(button('Manual share text',()=>{const t=el('textarea');t.readOnly=true;t.value=body;t.setAttribute('aria-label','Manual share text');n.append(t);t.select();}),
- button('Print preview',()=>{document.body.classList.add('print-draft');n.classList.add('print-target');try{window.print();}finally{n.classList.remove('print-target');document.body.classList.remove('print-draft');}}),
+ n.append(button('Manual share text',async()=>{await approveExport(body);const t=el('textarea');t.readOnly=true;t.value=body;t.setAttribute('aria-label','Manual share text');n.append(t);t.select();}),
+ button('Print preview',async()=>{await approveExport(body);document.body.classList.add('print-draft');n.classList.add('print-target');try{window.print();}finally{n.classList.remove('print-target');document.body.classList.remove('print-draft');}}),
  button('Close preview',()=>n.remove()));return n;
 }
 function documentTools(v){
@@ -156,16 +217,16 @@ function documentTools(v){
   try{
    const bytes=new Uint8Array(await selectedFile.arrayBuffer());
    if(privateMode||selected!==customer||!n.isConnected||b.revision!==rev)return;
-   const id='demo-'+(++sequence),content=btoa(String.fromCharCode(...bytes));
-   b.commit([{...base(id,'document-add'),customer,document:id,name:docName,mime:selectedFile.type,content}],rev);render();
+   const id=newId(),content=btoa(String.fromCharCode(...bytes));
+   await commit([{...base(id,'document-add'),customer,document:id,name:docName,mime:selectedFile.type,content}],rev);render();
   }catch(e){if(n.isConnected&&!privateMode)$('message').textContent='Document rejected: '+e.message;}finally{upload.disabled=false;}
  });n.append(upload);
  for(const d of b.documents(customer)){
   const item=card(d.name,[d.mime+' · '+d.bytes+' bytes']);
   item.append(button('View '+d.name,()=>{const doc=b.document(customer,d.id),img=el('img');img.className='doc-image';img.alt=doc.name;img.src='data:'+doc.mime+';base64,'+doc.content;item.append(img);}),
-   button('Remove '+d.name,()=>{const rev=b.revision;item.append(button('Confirm remove '+d.name,()=>{b.commit([{...base('demo-'+(++sequence),'document-remove'),customer,document:d.id}],rev);render();}));}));n.append(item);
+   button('Remove '+d.name,()=>{const rev=b.revision;item.append(button('Confirm remove '+d.name,async ()=>{await commit([{...base(newId(),'document-remove'),customer,document:d.id}],rev);render();}));}));n.append(item);
  }
- for(const d of b.documents(customer,{removed:true}))n.append(button('Restore '+d.name,()=>{b.commit([{...base('demo-'+(++sequence),'document-restore'),customer,document:d.id}],b.revision);render();}));
+ for(const d of b.documents(customer,{removed:true}))n.append(button('Restore '+d.name,async ()=>{await commit([{...base(newId(),'document-restore'),customer,document:d.id}],b.revision);render();}));
  return n;
 }
 function calculatorTools(){
@@ -226,9 +287,9 @@ function profileEditor(profile=null,role='customer'){
   inputs[key]=field(n,label,type,profile?.[key]??'');if(type!=='date')inputs[key].maxLength=max;
  }
  inputs.jobType=field(n,'Job type','',''+(profile?.jobType??''),[['','Not specified'],['govt','Govt'],['private','Private'],['business','Business']]);
- n.append(button('Save sample profile',()=>{const id='demo-'+(++sequence),fields=Object.fromEntries(Object.entries(inputs).map(([k,x])=>[k,x.value])),target=profile?.id??'profile-'+id;
+ n.append(button('Save sample profile',async ()=>{const id=newId(),fields=Object.fromEntries(Object.entries(inputs).map(([k,x])=>[k,x.value])),target=profile?.id??'profile-'+id;
   const event=profile?{owner,id,date,kind:'edit',target,fields}:{owner,id,date,kind:'create',profile:{id:target,role,...fields}};
-  b.commit([{...base(id,'profile'),event}],rev);
+  await commit([{...base(id,'profile'),event}],rev);
   if(role==='customer'){selected=target;$('query').value='';}customerList();
  }),button('Cancel profile',()=>n.remove()));$('panel').append(n);
 }
@@ -240,14 +301,14 @@ function openAccountEditor(v){
  label.maxLength=200;const compound=field(n,'Monthly compound opt-in','checkbox','');compound.checked=false;
  const preview=el('div');n.append(button('Preview new account',()=>{
   preview.replaceChildren();const p=parseRupees(principal.value);if(p<=0n||!label.value.trim())throw new Error('ACCOUNT_INPUT');
-  const id='demo-'+(++sequence),account='account-'+id,cmd={...base(id,'open-account'),customer,label:label.value};
+  const id=newId(),account='account-'+id,cmd={...base(id,'open-account'),customer,label:label.value};
   if(type.value==='loan'){
    const r=parseRate(rate.value);if(r===0n)throw new Error('ZERO_INTEREST_POLICY_PENDING');
    cmd.event={id,date,kind:'open-loan',loan:account,principal:p,terms:{rate:r,period:period.value,method:method.value,flatBase:method.value==='flat'?p:null,fixedMonthly:fixed.value?parseRupees(fixed.value):null},medium:medium.value,compoundEnabled:compound.checked};
   }else cmd.event={id,date,kind:'udhaari',command:{id,date,kind:'open',account,amount:p,medium:medium.value}};
   const trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);
   preview.append(card('Confirm sample opening',[cmd.label,type.value,rupees(p),'Cash / Bank out '+rupees(p),type.value==='loan'?rate.value+'% '+period.value+' · '+method.value:'Udhaari']),
-   button('Confirm sample opening',()=>{b.commit([cmd],rev);render();}));
+   button('Confirm sample opening',async ()=>{await commit([cmd],rev);render();}));
  }),preview,button('Cancel opening',()=>n.remove()));for(const x of [label,type,principal,rate,period,method,fixed,medium,compound])x.addEventListener('input',()=>preview.replaceChildren());
  $('panel').append(n);
 }
@@ -255,19 +316,19 @@ function lifecycleControls(a){
  const n=el('div',undefined,'actions');
  if(a.status!=='recycled')n.append(button('Rename '+a.id,()=>{
   const box=card('Rename account',[]),rev=b.revision,label=field(box,'New account label','text',a.label);label.maxLength=200;
-  box.append(button('Save account label',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'rename-account'),account:a.id,label:label.value}],rev);render();}));n.append(box);
+  box.append(button('Save account label',async ()=>{const id=newId();await commit([{...base(id,'rename-account'),account:a.id,label:label.value}],rev);render();}));n.append(box);
  }));
  const choices=a.status==='active'?[['close-account','Close']]:a.status==='closed'?[...(a.settlementId?[]:[['reopen-account','Reopen']]),['recycle-account','Recycle']]:a.status==='recycled'?[['restore-account','Restore']]:[];
  for(const [kind,title] of choices)n.append(button(title+' account '+a.id,()=>{
-  const rev=b.revision,id='demo-'+(++sequence),cmd={...base(id,kind),account:a.id},trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);
+  const rev=b.revision,id=newId(),cmd={...base(id,kind),account:a.id},trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);
   const box=card(title+' account — review',['Sample only; no records permanently deleted. Encrypted service requires PIN.']);
-  box.append(button('Confirm '+title+' '+a.id,()=>{b.commit([cmd],rev);render();}));n.append(box);
+  box.append(button('Confirm '+title+' '+a.id,async ()=>{await commit([cmd],rev);render();}));n.append(box);
  }));
  if(a.status==='active')n.append(button('Guarantors '+a.id,()=>{
   const box=card('Account guarantors',[]),rev=b.revision,linked=new Set(a.guarantors.map(g=>g.id));
-  for(const g of a.guarantors)box.append(el('p',g.name),button('Unlink '+g.name,()=>{b.commit([{...base('demo-'+(++sequence),'unlink-guarantor'),account:a.id,guarantor:g.id}],rev);render();}));
+  for(const g of a.guarantors)box.append(el('p',g.name),button('Unlink '+g.name,async ()=>{await commit([{...base(newId(),'unlink-guarantor'),account:a.id,guarantor:g.id}],rev);render();}));
   const options=b.profiles({role:'guarantor'}).filter(g=>!linked.has(g.id)).map(g=>[g.id,g.name]);
-  if(options.length){const select=field(box,'Guarantor profile','',''+options[0][0],options);box.append(button('Link guarantor',()=>{b.commit([{...base('demo-'+(++sequence),'link-guarantor'),account:a.id,guarantor:select.value}],rev);render();}));}
+  if(options.length){const select=field(box,'Guarantor profile','',''+options[0][0],options);box.append(button('Link guarantor',async ()=>{await commit([{...base(newId(),'link-guarantor'),account:a.id,guarantor:select.value}],rev);render();}));}
   box.append(button('New guarantor',()=>profileEditor(null,'guarantor')));n.append(box);
  }));
  return n;
@@ -276,7 +337,7 @@ function promiseEditor(v,p=null){
  $('panel').querySelector('[data-promise-editor]')?.remove();const options=v.accounts.filter(a=>a.status==='active'&&(!p||p.account===a.id)).map(a=>[a.id,a.label]);if(!options.length)throw new Error('NO_ACTIVE_ACCOUNT');
  const rev=b.revision,n=card('Sample promise',[]);n.dataset.promiseEditor='true';
  const acct=field(n,'Promise account','',options[0][0],options),due=field(n,'Promise due date','date',p?.dueDate??date),note=field(n,'Promise note','textarea',p?.note??'');note.maxLength=4000;
- n.append(button('Save sample promise',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,p?'promise-edit':'promise-create'),promise:p?.id??'promise-'+id,account:acct.value,dueDate:due.value,note:note.value}],rev);render();}),button('Cancel promise edit',()=>n.remove()));$('panel').append(n);
+ n.append(button('Save sample promise',async ()=>{const id=newId();await commit([{...base(id,p?'promise-edit':'promise-create'),promise:p?.id??'promise-'+id,account:acct.value,dueDate:due.value,note:note.value}],rev);render();}),button('Cancel promise edit',()=>n.remove()));$('panel').append(n);
 }
 function financeEditor(account){
  $('panel').querySelector('[data-finance-editor]')?.remove();
@@ -304,7 +365,7 @@ function financeEditor(account){
   allocation.hidden=loan&&!['payment','apply'].includes(k);
  }
  n.append(button('Preview financial entry',()=>{
-  preview.replaceChildren();const id='demo-'+(++sequence),k=kind.value,p=['assess','compound'].includes(k)?0n:parseRupees(amount.value);
+  preview.replaceChildren();const id=newId(),k=kind.value,p=['assess','compound'].includes(k)?0n:parseRupees(amount.value);
   if(!['assess','compound'].includes(k)&&p<=0n)throw new Error('ENTRY_AMOUNT');
   let event;
   if(a.type==='udhaari')event={id,date,kind:'udhaari',command:{id,date,kind:k,account:a.id,amount:p,medium:medium.value}};
@@ -325,7 +386,7 @@ function financeEditor(account){
   const cmd={...base(id,'finance'),event},trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);const after=trial.account(a.id,date.slice(0,7)),entry=trial.entries().find(e=>e.id===id);
   preview.append(card('Entry review',['Principal '+rupees(a.principal)+' → '+rupees(after.principal),'Due '+rupees(a.due)+' → '+rupees(after.due),'Wallet '+rupees(a.wallet)+' → '+rupees(after.wallet),
    ...(entry?.postings??[]).map(x=>x.account+' Debit '+rupees(x.debit)+' Credit '+rupees(x.credit)),...(!entry?['No cash posting']:[])]),
-   button('Confirm financial entry',()=>{b.commit([cmd],rev);render();}));
+   button('Confirm financial entry',async ()=>{await commit([cmd],rev);render();}));
  }),preview,button('Cancel financial entry',()=>n.remove()));
  for(const x of [kind,amount,medium,principal,advance,effective,...dues.map(d=>d.input)])x.addEventListener('input',refresh);
  $('panel').append(n);refresh();
@@ -340,12 +401,12 @@ function termsEditor(a){
  flat=field(n,'Explicit flat base INR','text',t.flatBase===null?'':formatPaise(t.flatBase)),
  effective=field(n,'Terms effective month','month','2027-01'),preview=el('div');
  n.append(el('p','Existing fixed monthly amount: '+rupees(t.fixedMonthly)),button('Preview term change',()=>{
-  preview.replaceChildren();const id='demo-'+(++sequence),r=parseRate(rate.value);if(r===0n)throw new Error('ZERO_INTEREST_POLICY_PENDING');
+  preview.replaceChildren();const id=newId(),r=parseRate(rate.value);if(r===0n)throw new Error('ZERO_INTEREST_POLICY_PENDING');
   const terms={rate:r,period:period.value,method:method.value,flatBase:method.value==='flat'?parseRupees(flat.value):null,fixedMonthly:t.fixedMonthly};
   const cmd={...base(id,'finance'),event:{id,date,kind:'terms',loan:a.id,effectiveMonth:effective.value,terms}};
   const trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);
   const after=trial.account(a.id,effective.value).month;
-  preview.append(card('Term review',['Effective '+effective.value,'Original principal unchanged '+rupees(v.original),'Estimated full-month interest '+rupees(after.interest),'No cash movement']),button('Confirm term change',()=>{b.commit([cmd],rev);render();}));
+  preview.append(card('Term review',['Effective '+effective.value,'Original principal unchanged '+rupees(v.original),'Estimated full-month interest '+rupees(after.interest),'No cash movement']),button('Confirm term change',async ()=>{await commit([cmd],rev);render();}));
  }),preview,button('Cancel term change',()=>n.remove()));
  for(const x of [rate,period,method,flat,effective])x.addEventListener('input',()=>preview.replaceChildren());
  $('panel').append(n);
@@ -354,9 +415,10 @@ function reportPreview(){
  $('panel').querySelector('[data-master-report]')?.remove();
  const n=card('Master monthly report — 13 columns',['Synthetic only. A4 portrait print preview; detailed landscape optional.']);
  n.dataset.masterReport='true';const ym=field(n,'Report month','month',$('month').value||date.slice(0,7)),out=el('div');let current=null;
+ const scope=field(n,'Report scope','','all',[['all','Whole business'],...b.profiles({}).map(p=>[p.role+':'+p.id,p.role+' · '+p.name])]);
  function refresh(){
-  out.replaceChildren();current=null;const r=masterMonthlyReport(b,ym.value,date);current=r;
-  const paper=card('Master report '+r.month,[r.from+' — '+r.to,r.notes]),wrap=el('div',undefined,'report-scroll'),table=el('table',undefined,'master-table');
+  out.replaceChildren();current=null;const [role,id]=scope.value.split(':');const r=role==='all'?masterMonthlyReport(b,ym.value,date):scopedMonthlyReport(b,ym.value,date,{role,id});current=r;
+  const paper=card('Master report '+r.month+(r.scope?' · '+r.scope.name:''),[r.from+' — '+r.to,r.notes]),wrap=el('div',undefined,'report-scroll'),table=el('table',undefined,'master-table');
   const header=el('thead'),hr=el('tr');for(const [i,c] of masterColumns.entries()){const label=['ग्राहक नाव','मोबाईल','जामीनदार','मूळ मुद्दल','सध्याचे मुद्दल','दर','व्याज जमा','मागील बाकी','एकूण बाकी','वायदा','अ‍ॅडव्हान्स','उधारी','कॅशबुक'][i];const th=el('th',label);th.title=c;hr.append(th);}header.append(hr);table.append(header);
   const body=el('tbody');for(const row of r.rows){const tr=el('tr');for(const x of masterCells(row))tr.append(el('td',x));body.append(tr);}table.append(body);
   const totals=el('tfoot'),tr=el('tr');for(const x of masterCells({...r.totals,name:'Grand total',mobile:'',guarantor:'',rate:'',promise:''}))tr.append(el('td',x));totals.append(tr);table.append(totals);
@@ -367,9 +429,19 @@ function reportPreview(){
     out.append(card('Month closing readiness',['Report month '+r.month,'Locked through '+locked,'Journal net '+rupees(r.journalNet),'Verified permanent month-end backup and statement archive not available in this demo. No lock or archive created.']));}));
   out.append(paper,controls);
  }
- function printReport(paper,landscape){const cls=landscape?'master-landscape':'master-portrait';document.body.classList.add('print-draft',cls);paper.classList.add('print-target','master-paper');try{window.print();}finally{document.body.classList.remove('print-draft',cls);paper.classList.remove('print-target','master-paper');}}
+ async function printReport(paper,landscape){await approveExport(paper.textContent);const cls=landscape?'master-landscape':'master-portrait';document.body.classList.add('print-draft',cls);paper.classList.add('print-target','master-paper');try{window.print();}finally{document.body.classList.remove('print-draft',cls);paper.classList.remove('print-target','master-paper');}}
  n.append(button('Refresh master report',refresh),out,button('Close master report',()=>n.remove()));
- ym.addEventListener('change',()=>{try{refresh();}catch(e){out.replaceChildren();$('message').textContent=e.message;}});$('panel').append(n);refresh();
+ for(const input of [ym,scope])input.addEventListener('change',()=>{try{refresh();}catch(e){out.replaceChildren();$('message').textContent=e.message;}});$('panel').append(n);refresh();
+}
+function annualPreview(){
+ $('panel').querySelector('[data-annual-report]')?.remove();
+ const n=card('Annual journal analytics',['Actual posted accounting entries, not forecast or tax profit.']),year=field(n,'Year','text',date.slice(0,4)),out=el('div');n.dataset.annualReport='true';
+ year.maxLength=4;
+ const refresh=()=>{out.replaceChildren();const r=annualJournalReport(b,year.value,date);
+  const rows=r.rows.map(x=>x.month+' · Income '+rupees(x.income)+' · Expense '+rupees(x.expense)+' · Cash net '+rupees(x.netLiquid));
+  out.append(card('Posted yearly totals',['Income '+rupees(r.totals.income),'Expense '+rupees(r.totals.expense),'Accrual result '+rupees(r.totals.accrualResult),'Cash net '+rupees(r.totals.netLiquid),r.notes,...rows]));
+ };
+ n.append(button('Review annual ledger',refresh),out,button('Close annual analytics',()=>n.remove()));$('panel').append(n);refresh();
 }
 function cashbookPreview(){
  $('panel').querySelector('[data-cashbook-review]')?.remove();
@@ -387,7 +459,7 @@ function renderSettings(){
  const theme=field(box,'Theme','',prefs.theme,[['dark','Dark'],['light','Light'],['system','System']]);
  const density=field(box,'Density','',prefs.density,[['compact','Compact'],['standard','Standard'],['ultra','Ultra']]);
  const status=el('p','');box.append(button('Save presentation',()=>{status.textContent=storePrefs({...prefs,theme:theme.value,density:density.value})?'Saved on this device.':'Applied for this session; storage unavailable.';}),button('Reset presentation',()=>{storePrefs(presentationPreferences());renderSettings();renderDashboard();}),status);
- box.append(card('Approved security policy',['6-digit PIN · 60-second inactivity · background / screen-off lock · critical action verification · offline unlock','Fingerprint / face, recents privacy, screenshot protection: platform support required.','This memory demo is not authenticated. Privacy is concealment, not an actual app lock. PIN setup, logout and native controls require the signed-in shell.']));
+ box.append(card('Approved security policy',['6-digit PIN · 60-second inactivity · background / screen-off lock · critical action verification · offline unlock','Fingerprint / face, recents privacy, screenshot protection: platform support required.',secureMode?'Encrypted synthetic workspace: tab-local PIN, explicit trusted head and lock / logout. Native identity and key custody remain pending.':'This memory demo is not authenticated. Privacy is concealment, not an actual app lock. PIN setup, logout and native controls require the signed-in shell.']));
  box.append(card('Pending configuration',['Default navigation, business rate, automatic cashbook, business profile/logo, own WhatsApp/UPI and feature manager are not configured here. Existing money rules remain unchanged.']));
  n.append(box);
 }
@@ -414,13 +486,15 @@ function renderGuardian(){
   box.append(card('Live integrity checks',[a.ok?'PASS: actual local ledger checks':'FAIL: actual local ledger checks','Pending promises: '+b.promises({status:'pending'}).length,'Message drafts: '+b.messageDrafts().length,'External delivery and sync queue not connected. Build/CI tests are not run by this screen.']));
  }else if(guardianTab==='Crash monitor'){
   box.append(card('Crash monitoring',['Current page uncaught errors: '+faults.script,'Unhandled promises: '+faults.promise,'Counts only; no error text, customer details, stack or persistent collector. Native crashes are not monitored.']),button('Refresh crash counts',renderGuardian));
- }else box.append(card('System information',['Synthetic in-memory ledger · revision '+b.revision,'Storage: presentation only; encrypted business service separate.','Network: no external connections from this demo. Native security, quota and sync diagnostics not connected.']));
+ }else box.append(card('System information',['Synthetic ledger · revision '+b.revision,secureMode?'Storage: encrypted IndexedDB, explicit external head.':'Storage: presentation only; encrypted business service separate.','Network: no external connections from this demo. Native security, quota and sync diagnostics not connected.']));
 }
 function render(){
+ dirty=false;
+ if(secureMode&&secureActive&&!shell.tick())return;
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
- renderDashboard();renderNotice();renderSettings();renderGuardian();$('settings-toggle').hidden=privateMode;$('guardian-toggle').hidden=privateMode;$('customer-toolbar').hidden=privateMode;$('activity-shortcuts').hidden=privateMode;
+ renderNavigation();renderDashboard();renderNotice();renderSettings();renderGuardian();$('settings-toggle').hidden=privateMode;$('guardian-toggle').hidden=privateMode;$('customer-toolbar').hidden=privateMode;$('activity-shortcuts').hidden=privateMode;
  if(privateMode){$('panel').append(el('p','गोपनीयता मोड सुरू — स्क्रीनवरील ग्राहक व आर्थिक तपशील लपवले आहेत.'));return;}
- for(const [key,label] of tabs){const n=button(label,()=>{tab=key;render();});n.setAttribute('aria-pressed',String(tab===key));$('tabs').append(n);}
+ for(const [key,label] of tabs){const n=button(label,()=>{if(!canDiscard())return;tab=key;render();});n.setAttribute('aria-pressed',String(tab===key));$('tabs').append(n);}
  if(!selected||!ym){$('panel').append(el('p','ग्राहक किंवा महिना निवडा.'));return;}
  const v=b.customer360(selected,ym),amount=k=>v.accounts.reduce((s,a)=>s+(k==='original'&&a.convertedFrom?0n:(a[k]??0n)),0n);
  $('summary').append(metric('मूळ मुद्दल',rupees(amount('original'))),metric('सध्याची शिल्लक',rupees(amount('principal'))),metric('बाकी व्याज',rupees(amount('due'))),metric('Advance wallet',rupees(amount('wallet'))));
@@ -433,18 +507,18 @@ function render(){
    n.append(button('Settlement preview '+a.id,()=>{
     const q=b.settlement(a.id,date),rev=b.revision;
     const preview=card('Settlement — फक्त नमुना',['नोंदवलेली बाकी '+rupees(q.gross),'Wallet '+rupees(q.walletApplied),'जमा आवश्यक '+rupees(q.received),'पूर्ण महिना अंदाज '+rupees(q.quote.full.payable),'Pro-rata अंदाज '+rupees(q.quote.proRata.payable),'अंदाजातून व्याजमाफी केली जात नाही.']);
-    if(q.canSettle)preview.append(button('नमुना Settlement निश्चित करा',()=>{
-     const id='demo-'+(++sequence);b.commit([{...base(id,'settle-account'),event:{id,date,kind:'settle-posted',loan:a.id,received:q.received,walletApplied:q.walletApplied,medium:q.received===0n?'none':'cash'}}],rev);render();
+    if(q.canSettle)preview.append(button('नमुना Settlement निश्चित करा',async ()=>{
+     const id=newId();await commit([{...base(id,'settle-account'),event:{id,date,kind:'settle-posted',loan:a.id,received:q.received,walletApplied:q.walletApplied,medium:q.received===0n?'none':'cash'}}],rev);render();
     }));else preview.append(el('p','Settlement बंद: '+q.reason));
     n.append(preview);
    }));
   }
   if(a.type==='udhaari'&&a.status==='active'&&a.principal>0n&&ym===date.slice(0,7)){
    n.append(button('Conversion preview',()=>{
-    const id='demo-'+(++sequence),amount=a.principal;
+    const id=newId(),amount=a.principal;
     const preview=card('उधारी ते कर्ज — फक्त नमुना',[rupees(amount),'Cash / Bank बदल: ₹0.00','प्रात्यक्षिक दर: 10% मासिक, reducing; व्याज आपोआप जमा नाही.']);
-    preview.append(button('नमुना Conversion निश्चित करा',()=>{
-     b.commit([{...base(id,'convert-account'),label:'Converted loan '+a.id,event:{id,date,kind:'convert-udhaari',source:a.id,loan:'converted-'+a.id,amount,terms:{rate:parseRate('10'),period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null},compoundEnabled:false}}],b.revision);render();
+    preview.append(button('नमुना Conversion निश्चित करा',async ()=>{
+     await commit([{...base(id,'convert-account'),label:'Converted loan '+a.id,event:{id,date,kind:'convert-udhaari',source:a.id,loan:'converted-'+a.id,amount,terms:{rate:parseRate('10'),period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null},compoundEnabled:false}}],b.revision);render();
     }));n.append(preview);
    }));
   }
@@ -457,13 +531,13 @@ function render(){
   const label=el('label','नमुना मोबाइल क्रमांक'),input=el('input');input.type='tel';input.maxLength=32;input.value=v.profile.mobile;label.append(input);
   const rev=b.revision,fields=Object.fromEntries(Object.entries(v.profile).filter(([k])=>!['id','role'].includes(k)));
   contact.append(button('Call preview',()=>contact.append(card('Call — manual only',[v.profile.mobile||'No phone', 'Demo: no call placed']))));
-  contact.append(label,button('नमुना संपर्क जतन करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'profile'),event:{owner,id,date,kind:'edit',target:v.profile.id,fields:{...fields,mobile:input.value}}}],rev);render();}));
+  contact.append(label,button('नमुना संपर्क जतन करा',async ()=>{const id=newId();await commit([{...base(id,'profile'),event:{owner,id,date,kind:'edit',target:v.profile.id,fields:{...fields,mobile:input.value}}}],rev);render();}));
   contact.append(button('Edit customer profile',()=>profileEditor(v.profile,'customer')),button('New promise',()=>promiseEditor(v)));
   $('panel').append(contact);
   for(const p of v.promises){const n=card('वायदा '+p.dueDate,[p.status,p.note]);const a=el('div',undefined,'actions');
-   if(p.status==='pending'){a.append(button('+3 दिवस',()=>{b.commit([{...base('demo-'+(++sequence),'promise-edit'),promise:p.id,account:p.account,dueDate:rescheduleDate(p.dueDate,3),note:p.note}],b.revision);render();}),button('पूर्ण',()=>{b.commit([{...base('demo-'+(++sequence),'promise-complete'),promise:p.id}],b.revision);render();}));}
-   if(p.status==='pending')a.append(button('+7 दिवस',()=>{b.commit([{...base('demo-'+(++sequence),'promise-edit'),promise:p.id,account:p.account,dueDate:rescheduleDate(p.dueDate,7),note:p.note}],b.revision);render();}),button('Edit promise '+p.id,()=>promiseEditor(v,p)),button('Cancel promise '+p.id,()=>{b.commit([{...base('demo-'+(++sequence),'promise-cancel'),promise:p.id}],b.revision);render();}));
-   else a.append(button('पुन्हा सुरू',()=>{b.commit([{...base('demo-'+(++sequence),'promise-reopen'),promise:p.id}],b.revision);render();}));
+   if(p.status==='pending'){a.append(button('+3 दिवस',async ()=>{await commit([{...base(newId(),'promise-edit'),promise:p.id,account:p.account,dueDate:rescheduleDate(p.dueDate,3),note:p.note}],b.revision);render();}),button('पूर्ण',async ()=>{await commit([{...base(newId(),'promise-complete'),promise:p.id}],b.revision);render();}));}
+   if(p.status==='pending')a.append(button('+7 दिवस',async ()=>{await commit([{...base(newId(),'promise-edit'),promise:p.id,account:p.account,dueDate:rescheduleDate(p.dueDate,7),note:p.note}],b.revision);render();}),button('Edit promise '+p.id,()=>promiseEditor(v,p)),button('Cancel promise '+p.id,async ()=>{await commit([{...base(newId(),'promise-cancel'),promise:p.id}],b.revision);render();}));
+   else a.append(button('पुन्हा सुरू',async ()=>{await commit([{...base(newId(),'promise-reopen'),promise:p.id}],b.revision);render();}));
    n.append(a);$('panel').append(n);
   }
   $('panel').append(card('आजच्या reminder वेळा',reminderPreview(b,date).map(r=>r.time+' · '+r.privateTitle)));
@@ -486,20 +560,30 @@ function render(){
   const receiptIds=b.history().filter(c=>c.kind==='settle-account'&&c.event.received>0n||c.kind==='finance'&&(c.event.kind==='collect'&&c.event.command.kind==='payment'||c.event.kind==='udhaari'&&c.event.command.kind==='repay')).filter(c=>ids.has(c.event.loan??c.event.command?.account));
   receiptIds.forEach((c,i)=>a.append(button(i?'Receipt preview '+c.id:'Receipt preview',()=>{const r=receiptDocument(b,selected,c.id);$('panel').append(draftBox('Receipt '+r.transactionId,r.body,r.qr));})));
   receiptIds.forEach((tx,i)=>a.append(button(i?'Correction review '+tx.id:'Correction review',()=>{const r=receiptCorrectionPreview(b,tx.id),rev=b.revision,n=card('Correction review',[rupees(r.receipt.received),'नंतरच्या खाते नोंदी: '+r.laterAccountEvents.length,r.canCommit?'फक्त पैसे आले नसल्यास दुरुस्ती':'दुरुस्ती बंद: '+r.reason]);
-   if(r.canCommit)n.append(button('नमुना चुकीची Receipt उलट करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'finance'),event:{id,date,kind:'void-payment',loan:r.receipt.account,target:r.receipt.transactionId,reason:r.allowedReason}}],rev);render();}));
+   if(r.canCommit)n.append(button('नमुना चुकीची Receipt उलट करा',async ()=>{const id=newId();await commit([{...base(id,'finance'),event:{id,date,kind:'void-payment',loan:r.receipt.account,target:r.receipt.transactionId,reason:r.allowedReason}}],rev);render();}));
    $('panel').append(n);})));
   n.append(a,button('Edit customer profile',()=>profileEditor(v.profile,'customer')),button('New guarantor profile',()=>profileEditor(null,'guarantor')));
   const g=card('Independent guarantor profiles',[]);for(const profile of b.profiles({role:'guarantor'}))g.append(button('Edit guarantor '+profile.name,()=>profileEditor(profile,'guarantor')));
   $('panel').append(n,g,documentTools(v),calculatorTools());
  }
 }
-$('settings-toggle').addEventListener('click',()=>{settingsOpen=!settingsOpen;$('settings-toggle').setAttribute('aria-expanded',String(settingsOpen));renderSettings();});
+$('panel').addEventListener('input',event=>{if(event.target.matches('input,textarea,select'))dirty=true;});
+$('nav-mode').addEventListener('change',()=>{if(!canDiscard()){$('nav-mode').value=navState.layout;return;}navState=transition(navState,{type:'layout',layout:$('nav-mode').value}).state;tab='ledger';render();ensureGuard();});
+$('nav-back').addEventListener('click',()=>{if(history.state?.marker===navMarker&&history.state?.kind==='guard')history.back();else returnHome();});
+window.addEventListener('popstate',event=>{
+ if(event.state?.marker!==navMarker){if(secureMode&&secureActive)shell.lock();return;}
+ if(event.state.kind==='base'&&!returnHome())ensureGuard();
+ // Guard entries carry no route/customer data. Forward never resurrects a tool.
+});
+$('settings-toggle').addEventListener('click',()=>{settingsOpen=!settingsOpen;$('settings-toggle').setAttribute('aria-expanded',String(settingsOpen));renderSettings();if(settingsOpen)ensureGuard();});
 $('guardian-toggle').addEventListener('click',()=>{guardianOpen=!guardianOpen;$('guardian-toggle').setAttribute('aria-expanded',String(guardianOpen));renderGuardian();});
-$('master-shortcut').addEventListener('click',()=>{if(!privateMode){try{reportPreview();}catch(e){$('message').textContent=e.message;}}});
-$('cashbook-shortcut').addEventListener('click',()=>{if(!privateMode){try{cashbookPreview();}catch(e){$('message').textContent=e.message;}}});
-$('new-profile-shortcut').addEventListener('click',()=>{if(!privateMode)profileEditor();});
-$('day-shortcut').addEventListener('click',()=>{if(!privateMode)openActivity('day',date);});
-$('month-shortcut').addEventListener('click',()=>{if(!privateMode)openActivity('month',$('month').value||date.slice(0,7));});
+$('master-shortcut').addEventListener('click',()=>{if(!privateMode){try{reportPreview();ensureGuard();}catch(e){$('message').textContent=e.message;}}});
+$('annual-shortcut').addEventListener('click',()=>{if(!privateMode){try{annualPreview();ensureGuard();}catch(e){$('message').textContent=e.message;}}});
+$('calculator-shortcut').addEventListener('click',()=>{if(!privateMode){$('panel').append(calculatorTools());ensureGuard();}});
+$('cashbook-shortcut').addEventListener('click',()=>{if(!privateMode){try{cashbookPreview();ensureGuard();}catch(e){$('message').textContent=e.message;}}});
+$('new-profile-shortcut').addEventListener('click',()=>{if(!privateMode){profileEditor();ensureGuard();}});
+$('day-shortcut').addEventListener('click',()=>{if(!privateMode){openActivity('day',date);ensureGuard();}});
+$('month-shortcut').addEventListener('click',()=>{if(!privateMode){openActivity('month',$('month').value||date.slice(0,7));ensureGuard();}});
 $('query').addEventListener('input',customerList);
 $('customer').addEventListener('change',()=>{selected=$('customer').value;render();});
 $('month').addEventListener('change',()=>{try{render();}catch(e){$('message').textContent=e.message;}});
@@ -508,11 +592,80 @@ $('dash-reset-filter').addEventListener('click',()=>{for(const k of filterIds)$(
 $('widget-reset').addEventListener('click',()=>{storePrefs({...prefs,widgets:widgetLayout()});renderDashboard();});
 $('dashboard-toggle').addEventListener('click',()=>{dashboardOpen=!dashboardOpen;$('dashboard-toggle').setAttribute('aria-expanded',String(dashboardOpen));$('dashboard-toggle').textContent=dashboardOpen?'Dashboard लपवा':'Dashboard दाखवा';renderDashboard();});
 for(const id of ['notice-time','notice-filter','message-type','message-filter'])$(id).addEventListener('change',()=>{try{renderNotice();}catch(e){$('message').textContent=e.message;}});
-$('notice-toggle').addEventListener('click',()=>{noticeOpen=!noticeOpen;$('notice-toggle').setAttribute('aria-expanded',String(noticeOpen));$('notice-toggle').textContent=noticeOpen?'Reminder Centre लपवा':'Reminder Centre दाखवा';renderNotice();});
+$('notice-toggle').addEventListener('click',()=>{noticeOpen=!noticeOpen;$('notice-toggle').setAttribute('aria-expanded',String(noticeOpen));$('notice-toggle').textContent=noticeOpen?'Reminder Centre लपवा':'Reminder Centre दाखवा';renderNotice();if(noticeOpen)ensureGuard();});
 $('privacy').addEventListener('click',()=>{
  privateMode=!privateMode;$('privacy').setAttribute('aria-pressed',String(privateMode));
  $('privacy').textContent=privateMode?'गोपनीयता मोड बंद करा':'गोपनीयता मोड';
  if(privateMode){$('query').value='';$('dash-query').value='';$('customer').replaceChildren();$('message').textContent='';render();}
  else customerList();
 });
-customerList();
+if(secureMode){
+ $('secure-shell').hidden=false;$('memory-warning').hidden=true;$('business-content').hidden=true;
+ $('business-content').querySelector('.badge').textContent='Encrypted synthetic demo';
+ const status=message=>{$('secure-status').textContent=message;};
+ function clearWorkspace(){
+  secureActive=false;privateMode=true;navState=transition(navState,{type:'lock'}).state;b=new BusinessLedger(owner);selected='';tab='ledger';
+  $('query').value='';$('dash-query').value='';$('customer').replaceChildren();$('message').textContent='';
+  $('secure-head').value='';$('secure-key').value='';$('secure-pin').value='';$('secure-restore-key').value='';$('secure-file').value='';
+  $('secure-key').type='password';$('secure-vault').replaceChildren();$('secure-vault').hidden=true;
+  $('secure-controls').hidden=true;$('business-content').hidden=true;$('secure-login').hidden=false;
+  render();
+ }
+ const action=fn=>async()=>{try{await fn();}catch(e){status('Stopped: '+e.message);}};
+ $('secure-generate').addEventListener('click',()=>{$('secure-key').value=createBackupRecoveryKey();$('secure-key').type='text';status('Retain this random key outside the app. It will not be stored by this screen.');});
+ $('secure-reveal').addEventListener('click',()=>{$('secure-key').type=$('secure-key').type==='password'?'text':'password';});
+ $('secure-open').addEventListener('click',action(async()=>{
+  if($('secure-open').disabled)return;$('secure-open').disabled=true;
+  const generation=++secureGeneration;
+  const pin=$('secure-pin').value,raw=$('secure-key').value,name=$('secure-name').value,mode=$('secure-mode').value,
+   anchor=$('secure-anchor').value,restoreFile=$('secure-file').files[0],backupSecret=$('secure-restore-key').value;
+  try{
+   if(!/^[a-zA-Z0-9_-]{1,40}$/.test(name)||!(/^[a-f0-9]{64}$/.test(raw))||!/^\d{6}$/.test(pin))throw Error('DEMO_KEY_PIN_NAME');
+   $('secure-key').value='';$('secure-pin').value='';$('secure-restore-key').value='';$('secure-file').value='';
+   if(!verifier){const candidate=await createDemoPinVerifier(pin);if(generation!==secureGeneration||document.visibilityState!=='visible'){candidate.dispose();throw Error('SESSION_CHANGED');}verifier=candidate;gate=new AppLockController({owner,verifyOwner:async()=>owner,verifyPin:v=>verifier.verify(v)});}
+   const bytes=Uint8Array.from(raw.match(/../g),v=>parseInt(v,16));let key;
+   try{key=await crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);}finally{bytes.fill(0);}
+   if(generation!==secureGeneration||document.visibilityState!=='visible')throw Error('SESSION_CHANGED');
+   shell?.lock();shell=new BusinessSession({gate,owner,name:'vyaj-demo-business-secure-'+name,onClear:clearWorkspace});
+   const state=await shell.activate({pin,key,mode,anchor,restoreFile,backupSecret,confirmRestore:summary=>window.confirm('Restore '+summary.revision+' events; pending '+summary.pending+' into EMPTY workspace?')});
+   if(generation!==secureGeneration){shell.lock();throw Error('SESSION_CHANGED');}
+   $('secure-mode').value='resume';
+   if(state.recoveryRequired){$('secure-anchor').value=state.pendingAnchor;$('secure-mode').value='recover';status('Restore installed pending state. Retain and verify this pending anchor externally before recovery.');return;}
+   secureActive=true;privateMode=false;navState=afterVerifiedUnlock(navState);acceptState(state);$('secure-login').hidden=true;$('secure-controls').hidden=false;$('business-content').hidden=false;
+   $('privacy').setAttribute('aria-pressed','false');$('privacy').textContent='गोपनीयता मोड';
+   $('secure-seed').hidden=b.revision!==0n;status('Encrypted workspace opened. Retain confirmed head externally.');customerList();
+  }finally{$('secure-open').disabled=false;}
+ }));
+ $('secure-lock').addEventListener('click',()=>{secureGeneration++;shell?.lock();status('Locked. Enter data key and tab PIN to resume.');});
+ $('secure-logout').addEventListener('click',action(async()=>{secureGeneration++;await shell?.signOut();verifier?.dispose();verifier=null;gate=null;shell=null;status('Demo signed out. No data deleted.');}));
+ $('secure-seed').addEventListener('click',action(async()=>{if(!secureActive||b.revision!==0n)throw Error('SEED_EMPTY_ONLY');await commit(seedCommands,0n);$('secure-seed').hidden=true;selected='C1';customerList();status('Synthetic fixtures committed. Retain new head.');}));
+ function background(){secureGeneration++;gate?.suspend();shell?.lock();status('Locked on background.');}
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')background();else gate?.resume();});
+ window.addEventListener('pagehide',background);window.addEventListener('pageshow',()=>{if(document.visibilityState==='visible')gate?.resume();});
+ document.addEventListener('freeze',background);document.addEventListener('resume',()=>{if(document.visibilityState==='visible')gate?.resume();});
+ for(const event of ['pointerdown','keydown','input'])document.addEventListener(event,()=>{if(secureActive)shell.activity();},{capture:true});
+ setInterval(()=>{if(secureActive&&!shell.tick())status('Auto-locked. Reopen verified head.');},250);
+ async function showVault(){
+  if(!secureActive)return;
+  const view=await shell.backupStatus();if(!secureActive)return;
+  const n=$('secure-vault');n.replaceChildren();n.hidden=false;
+  const box=card('Encrypted local backup vault',['Five hours, changed content only, while unlocked. Re-enable after unlock for catch-up.','No automatic cloud upload, deletion, or permanent month-end label without closure proof.','Copies: '+view.status.counts.total,'Last checked: '+(view.status.lastChecked?new Date(view.status.lastChecked).toISOString():'Never')]);
+  const secret=field(box,'Separate backup recovery key','password','');secret.maxLength=64;secret.autocomplete='off';
+  const getSecret=()=>{const key=secret.value;secret.value='';return key;};
+  const run=fn=>action(async()=>{await fn();if(secureActive)await showVault();});
+  const vbutton=(label,fn)=>{const x=el('button',label);x.type='button';x.addEventListener('click',run(fn));return x;};
+  box.append(vbutton('Start 5-hour backup',async()=>{const result=await shell.scheduleBackup(getSecret(),criticalPin,()=>status('Backup stopped; verify head and recovery key.'));status('Backup '+result.status+'; next check '+new Date(result.next).toISOString());}),
+   vbutton('Stop backup schedule',async()=>{shell.stopBackup();status('Backup schedule stopped.');}),
+   vbutton('Save Manual backup',async()=>{await shell.saveBackup(getSecret(),'manual',criticalPin);status('Manual archive verified and saved locally.');}),
+   vbutton('Save Emergency backup',async()=>{await shell.saveBackup(getSecret(),'emergency',criticalPin);status('Emergency archive verified and saved locally.');}),
+   vbutton(view.status.halfMonthlyEnabled?'Disable optional half-monthly':'Enable optional half-monthly',async()=>{await shell.configureRetention(getSecret(),!view.status.halfMonthlyEnabled,criticalPin);status('Retention preference saved. No deletion.');}));
+  for(const entry of view.entries){
+   const item=card(entry.tier+' · '+entry.businessDate,[entry.tags.join(', '),new Date(entry.time).toISOString()]);
+   item.append(vbutton('Download encrypted archive',async()=>{const file=await shell.downloadBackup(entry.time,criticalPin);if(!secureActive)return;
+    const url=URL.createObjectURL(file),link=el('a');link.href=url;link.download='vyaj-demo-'+entry.time+'.vyaj';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);status('Encrypted download requested. Verify the independent destination.');}));box.append(item);
+  }
+  n.append(box);
+ }
+ $('secure-backups').addEventListener('click',action(showVault));
+ clearWorkspace();
+}else customerList();
