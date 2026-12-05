@@ -259,6 +259,78 @@ function promiseEditor(v,p=null){
  const acct=field(n,'Promise account','',options[0][0],options),due=field(n,'Promise due date','date',p?.dueDate??date),note=field(n,'Promise note','textarea',p?.note??'');note.maxLength=4000;
  n.append(button('Save sample promise',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,p?'promise-edit':'promise-create'),promise:p?.id??'promise-'+id,account:acct.value,dueDate:due.value,note:note.value}],rev);render();}),button('Cancel promise edit',()=>n.remove()));$('panel').append(n);
 }
+function financeEditor(account){
+ $('panel').querySelector('[data-finance-editor]')?.remove();
+ const a=b.account(account.id,date.slice(0,7));if(a.status!=='active')throw new Error('BUSINESS_ACCOUNT_INACTIVE');
+ const rev=b.revision,n=card('Sample financial entry '+a.id,['Preview validates a detached ledger; nothing posts before confirmation. Actual cash movement must be explicitly selected.']);n.dataset.financeEditor=a.id;
+ const opts=a.type==='loan'?[['payment','Payment / principal return'],['deposit','Wallet deposit'],['apply','Apply wallet — noncash'],['disburse','Principal add'],['assess','Assess current month'],['compound','Capitalise eligible prior dues — noncash']]:[['topup','Udhaari topup'],['repay','Udhaari repayment']];
+ const kind=field(n,'Financial action','',opts[0][0],opts),amount=field(n,'Entry amount INR','text',''),medium=field(n,'Entry medium','','cash',[['cash','Cash'],['upi','UPI'],['bank','Bank']]),
+ principal=field(n,'Principal allocation INR','text','0'),advance=field(n,'Advance allocation INR','text','0'),effective=field(n,'Effective month for principal movement','month','2027-01');
+ const allocation=el('div'),dues=[];
+ if(a.type==='loan'){
+  const months=[...new Set(b.history().filter(c=>c.kind==='finance'&&c.event.kind==='assess'&&c.event.loan===a.id).map(c=>c.date.slice(0,7)))].sort();
+  for(const ym of months){const due=b.collection(a.id,ym).outstanding;if(due<=0n)continue;
+   const line=card(ym+' due '+rupees(due),[]),input=field(line,'Interest allocation '+ym,'text','0');dues.push({month:ym,input,due});
+   for(const [label,value] of [['Full due',due],['Half due',(due+1n)/2n]])line.append(button(label+' '+ym,()=>{kind.value='payment';principal.value=advance.value='0';for(const x of dues)x.input.value='0';input.value=formatPaise(value);amount.value=formatPaise(value);refresh();}));
+   allocation.append(line);
+  }
+  if(!dues.length)allocation.append(el('p','No assessed dues available.'));
+ }else allocation.append(button('Full outstanding',()=>{kind.value='repay';amount.value=formatPaise(a.principal);refresh();}));
+ n.append(allocation);const preview=el('div');
+ function refresh(){
+  preview.replaceChildren();const k=kind.value,loan=a.type==='loan';
+  amount.parentElement.hidden=['assess','compound'].includes(k);medium.parentElement.hidden=['apply','assess','compound'].includes(k);
+  principal.parentElement.hidden=!loan||!['payment','apply'].includes(k);advance.parentElement.hidden=!loan||k!=='payment';
+  effective.parentElement.hidden=!loan||!['payment','apply','disburse','compound'].includes(k);
+  allocation.hidden=loan&&!['payment','apply'].includes(k);
+ }
+ n.append(button('Preview financial entry',()=>{
+  preview.replaceChildren();const id='demo-'+(++sequence),k=kind.value,p=['assess','compound'].includes(k)?0n:parseRupees(amount.value);
+  if(!['assess','compound'].includes(k)&&p<=0n)throw new Error('ENTRY_AMOUNT');
+  let event;
+  if(a.type==='udhaari')event={id,date,kind:'udhaari',command:{id,date,kind:k,account:a.id,amount:p,medium:medium.value}};
+  else if(k==='assess')event={id,date,kind:'assess',loan:a.id};
+  else{
+   let command,when=null;
+   if(k==='compound'){command={id,date,kind:k};when=effective.value;}
+   else if(k==='disburse'){command={id,date,kind:k,amount:p,medium:medium.value};when=effective.value;}
+   else if(k==='deposit')command={id,date,kind:'payment',amount:p,medium:medium.value,split:{principal:0n,dues:[]},advance:p};
+   else{
+    const allocations=dues.map(d=>({month:d.month,amount:parseRupees(d.input.value)})).filter(d=>d.amount!==0n);
+    const principalAllocated=parseRupees(principal.value),split={principal:principalAllocated,dues:allocations};
+    when=principalAllocated===0n?null:effective.value;
+    command=k==='payment'?{id,date,kind:k,amount:p,medium:medium.value,split,advance:parseRupees(advance.value)}:{id,date,kind:k,amount:p,split};
+   }
+   event={id,date,kind:'collect',loan:a.id,effectiveMonth:when,command};
+  }
+  const cmd={...base(id,'finance'),event},trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);const after=trial.account(a.id,date.slice(0,7)),entry=trial.entries().find(e=>e.id===id);
+  preview.append(card('Entry review',['Principal '+rupees(a.principal)+' → '+rupees(after.principal),'Due '+rupees(a.due)+' → '+rupees(after.due),'Wallet '+rupees(a.wallet)+' → '+rupees(after.wallet),
+   ...(entry?.postings??[]).map(x=>x.account+' Debit '+rupees(x.debit)+' Credit '+rupees(x.credit)),...(!entry?['No cash posting']:[])]),
+   button('Confirm financial entry',()=>{b.commit([cmd],rev);render();}));
+ }),preview,button('Cancel financial entry',()=>n.remove()));
+ for(const x of [kind,amount,medium,principal,advance,effective,...dues.map(d=>d.input)])x.addEventListener('input',refresh);
+ $('panel').append(n);refresh();
+}
+function termsEditor(a){
+ $('panel').querySelector('[data-terms-editor]')?.remove();
+ const v=b.account(a.id,date.slice(0,7)),t=v.month?.terms;if(!t)throw new Error('TERMS_UNAVAILABLE');
+ const n=card('Future term preview '+a.id,['Only explicit effective month. No historical rewrite or unapproved fixed-interest transition.']);n.dataset.termsEditor=a.id;const rev=b.revision;
+ const rate=field(n,'New rate %','text',(t.rate/10000n).toString()+'.'+(t.rate%10000n).toString().padStart(4,'0')),
+ period=field(n,'New rate period','',t.period,[['monthly','Monthly'],['daily','Daily'],['yearly','Yearly']]),
+ method=field(n,'New method','',t.method,[['reducing','Reducing'],['flat','Flat']]),
+ flat=field(n,'Explicit flat base INR','text',t.flatBase===null?'':formatPaise(t.flatBase)),
+ effective=field(n,'Terms effective month','month','2027-01'),preview=el('div');
+ n.append(el('p','Existing fixed monthly amount: '+rupees(t.fixedMonthly)),button('Preview term change',()=>{
+  preview.replaceChildren();const id='demo-'+(++sequence),r=parseRate(rate.value);if(r===0n)throw new Error('ZERO_INTEREST_POLICY_PENDING');
+  const terms={rate:r,period:period.value,method:method.value,flatBase:method.value==='flat'?parseRupees(flat.value):null,fixedMonthly:t.fixedMonthly};
+  const cmd={...base(id,'finance'),event:{id,date,kind:'terms',loan:a.id,effectiveMonth:effective.value,terms}};
+  const trial=BusinessLedger.restore(owner,b.snapshot());trial.commit([cmd],rev);
+  const after=trial.account(a.id,effective.value).month;
+  preview.append(card('Term review',['Effective '+effective.value,'Original principal unchanged '+rupees(v.original),'Estimated full-month interest '+rupees(after.interest),'No cash movement']),button('Confirm term change',()=>{b.commit([cmd],rev);render();}));
+ }),preview,button('Cancel term change',()=>n.remove()));
+ for(const x of [rate,period,method,flat,effective])x.addEventListener('input',()=>preview.replaceChildren());
+ $('panel').append(n);
+}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
  renderDashboard();renderNotice();$('customer-toolbar').hidden=privateMode;$('activity-shortcuts').hidden=privateMode;
@@ -291,9 +363,10 @@ function render(){
     }));n.append(preview);
    }));
   }
+  if(a.status==='active'&&ym===date.slice(0,7))n.append(button('Financial entry '+a.id,()=>financeEditor(a)));
   n.append(lifecycleControls(a));$('panel').append(n);
  }
- if(tab==='terms')for(const a of v.accounts)$('panel').append(card(a.label,['मूळ मुद्दल '+rupees(a.original),'निवडलेल्या महिन्याचे मुद्दल '+rupees(a.month?.principal??null),'निवडलेल्या महिन्याचे व्याज '+rupees(a.month?.interest??null),'महिन्याची स्थिती: '+(a.month?.locked?'Locked':'Open / उपलब्ध असल्यास')]));
+ if(tab==='terms')for(const a of v.accounts){const n=card(a.label,['मूळ मुद्दल '+rupees(a.original),'निवडलेल्या महिन्याचे मुद्दल '+rupees(a.month?.principal??null),'निवडलेल्या महिन्याचे व्याज '+rupees(a.month?.interest??null),'महिन्याची स्थिती: '+(a.month?.locked?'Locked':'Open / उपलब्ध असल्यास')]);if(a.type==='loan'&&a.status==='active'&&ym===date.slice(0,7))n.append(button('Change future terms '+a.id,()=>termsEditor(a)));$('panel').append(n);}
  if(tab==='promises'){
   const contact=card(v.profile.name,['विभाग: '+v.profile.companyDept,'टीप: '+v.profile.note,'नमुना संपर्क: '+(v.profile.mobile||'नाही')]);
   const label=el('label','नमुना मोबाइल क्रमांक'),input=el('input');input.type='tel';input.maxLength=32;input.value=v.profile.mobile;label.append(input);
@@ -327,9 +400,9 @@ function render(){
   const ids=new Set(v.accounts.map(x=>x.id));
   const receiptIds=b.history().filter(c=>c.kind==='settle-account'&&c.event.received>0n||c.kind==='finance'&&(c.event.kind==='collect'&&c.event.command.kind==='payment'||c.event.kind==='udhaari'&&c.event.command.kind==='repay')).filter(c=>ids.has(c.event.loan??c.event.command?.account));
   receiptIds.forEach((c,i)=>a.append(button(i?'Receipt preview '+c.id:'Receipt preview',()=>{const r=receiptDocument(b,selected,c.id);$('panel').append(draftBox('Receipt '+r.transactionId,r.body,r.qr));})));
-  if(selected==='C1')a.append(button('Correction review',()=>{const r=receiptCorrectionPreview(b,'pay1'),rev=b.revision,n=card('Correction review',[rupees(r.receipt.received),'नंतरच्या खाते नोंदी: '+r.laterAccountEvents.length,r.canCommit?'फक्त पैसे आले नसल्यास दुरुस्ती':'दुरुस्ती बंद: '+r.reason]);
+  receiptIds.forEach((tx,i)=>a.append(button(i?'Correction review '+tx.id:'Correction review',()=>{const r=receiptCorrectionPreview(b,tx.id),rev=b.revision,n=card('Correction review',[rupees(r.receipt.received),'नंतरच्या खाते नोंदी: '+r.laterAccountEvents.length,r.canCommit?'फक्त पैसे आले नसल्यास दुरुस्ती':'दुरुस्ती बंद: '+r.reason]);
    if(r.canCommit)n.append(button('नमुना चुकीची Receipt उलट करा',()=>{const id='demo-'+(++sequence);b.commit([{...base(id,'finance'),event:{id,date,kind:'void-payment',loan:r.receipt.account,target:r.receipt.transactionId,reason:r.allowedReason}}],rev);render();}));
-   $('panel').append(n);}));
+   $('panel').append(n);})));
   n.append(a,button('Edit customer profile',()=>profileEditor(v.profile,'customer')),button('New guarantor profile',()=>profileEditor(null,'guarantor')));
   const g=card('Independent guarantor profiles',[]);for(const profile of b.profiles({role:'guarantor'}))g.append(button('Edit guarantor '+profile.name,()=>profileEditor(profile,'guarantor')));
   $('panel').append(n,g,documentTools(v),calculatorTools());

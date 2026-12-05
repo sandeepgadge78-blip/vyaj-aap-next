@@ -162,3 +162,34 @@ test('profile create/edit, linked guarantor, sample account review and lifecycle
  await page.getByRole('button',{name:'पुन्हा सुरू'}).click();assert.match(await page.locator('#panel').textContent(),/pending/);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);assert.deepEqual(errors,[]);
 });
+test('financial preview, explicit allocation, wallet deposit/apply, principal movement and udhaari repayment',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ const edit=()=>page.getByRole('button',{name:'Financial entry L1',exact:true}).click();
+ const preview=()=>page.getByRole('button',{name:'Preview financial entry'}).click();
+ const confirm=()=>page.getByRole('button',{name:'Confirm financial entry'}).click();
+ await edit();await page.getByLabel('Entry amount INR').fill('100');await preview();assert.match(await page.locator('#message').textContent(),/ALLOCATION_MISMATCH/);
+ await page.getByRole('button',{name:'Half due 2026-12'}).click();await preview();assert.match(await page.locator('#summary').textContent(),/3000\.00/);await confirm();assert.match(await page.locator('#summary').textContent(),/1500\.00/);
+ await edit();await page.getByLabel('Financial action').selectOption('deposit');await page.getByLabel('Entry amount INR').fill('500');await preview();await confirm();
+ await edit();await page.getByLabel('Financial action').selectOption('apply');await page.getByLabel('Entry amount INR').fill('200');await page.getByLabel('Interest allocation 2026-12').fill('200');await preview();await confirm();
+ assert.match(await page.locator('#summary').textContent(),/1300\.00/);assert.match(await page.locator('#summary').textContent(),/300\.00/);
+ await edit();await page.getByLabel('Entry amount INR').fill('1000');await page.getByLabel('Principal allocation INR').fill('1000');await preview();await confirm();assert.match(await page.locator('#summary').textContent(),/44000\.00/);
+ await page.getByRole('button',{name:'मुद्दल / दर'}).click();await page.getByRole('button',{name:'Change future terms L1'}).click();await page.getByLabel('New rate %').fill('5');await page.getByRole('button',{name:'Preview term change'}).click();assert.match(await page.locator('#panel').textContent(),/2200\.00/);await page.getByRole('button',{name:'Confirm term change'}).click();
+ await page.locator('#month').fill('2027-01');assert.match(await page.locator('#panel').textContent(),/2200\.00/);
+ await page.locator('#month').fill('2026-12');assert.match(await page.locator('#panel').textContent(),/4500\.00/);
+ await page.locator('#customer').selectOption('C2');await page.getByRole('button',{name:'हिशोब',exact:true}).click();await page.getByRole('button',{name:'Financial entry U1'}).click();
+ await page.getByLabel('Financial action').selectOption('topup');await page.getByLabel('Entry amount INR').fill('50');await preview();await confirm();assert.match(await page.locator('#panel').textContent(),/1050\.00/);await page.getByRole('button',{name:'Financial entry U1'}).click();
+ await page.getByRole('button',{name:'Full outstanding'}).click();await preview();await confirm();assert.match(await page.locator('#panel').textContent(),/सध्याची शिल्लक ₹0\.00/);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);assert.deepEqual(errors,[]);
+});
+
+test('principal topup preview protects original and locked assessment; compound refuses when disabled',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ const edit=()=>page.getByRole('button',{name:'Financial entry L1',exact:true}).click(),preview=()=>page.getByRole('button',{name:'Preview financial entry'}).click();
+ await edit();await page.getByLabel('Financial action').selectOption('compound');await preview();assert.match(await page.locator('#message').textContent(),/COMPOUND_DISABLED/);
+ await page.getByLabel('Financial action').selectOption('assess');await preview();assert.match(await page.locator('#message').textContent(),/ASSESSMENT_EXISTS/);
+ await page.getByLabel('Financial action').selectOption('disburse');await page.getByLabel('Entry amount INR').fill('500');await preview();
+ await page.getByRole('button',{name:'Confirm financial entry'}).click();assert.match(await page.locator('#summary').textContent(),/45500\.00/);assert.match(await page.locator('#summary').textContent(),/45000\.00/);
+ await page.getByRole('button',{name:'मुद्दल / दर'}).click();assert.match(await page.locator('#panel').textContent(),/4500\.00/);
+ await page.locator('#month').fill('2027-01');assert.match(await page.locator('#panel').textContent(),/4550\.00/);
+});
