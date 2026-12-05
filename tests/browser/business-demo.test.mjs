@@ -193,3 +193,25 @@ test('principal topup preview protects original and locked assessment; compound 
  await page.getByRole('button',{name:'मुद्दल / दर'}).click();assert.match(await page.locator('#panel').textContent(),/4500\.00/);
  await page.locator('#month').fill('2027-01');assert.match(await page.locator('#panel').textContent(),/4550\.00/);
 });
+test('13-column master report, safe CSV, exact cashbook and responsive privacy',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ await page.getByRole('button',{name:'Master report',exact:true}).click();const r=page.locator('[data-master-report]');assert.equal(await r.locator('thead th').count(),13);assert.equal(await r.locator('tbody tr').count(),3);
+ assert.match(await r.locator('tfoot').textContent(),/Grand total/);assert.match(await r.locator('tfoot').textContent(),/65000\.00/);
+ await page.getByRole('button',{name:'Master CSV preview'}).click();assert.match(await r.textContent(),/Customer name/);
+ await page.getByRole('button',{name:'Cashbook review',exact:true}).click();assert.match(await page.locator('[data-cashbook-review]').textContent(),/Trial debit/);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+ await page.locator('#privacy').click();assert.equal(await r.count(),0);assert.equal(await page.locator('[data-cashbook-review]').count(),0);
+});
+
+test('master A4 print layout produces a single portrait and landscape synthetic page',async t=>{
+ const page=await browser.newPage({viewport:{width:1280,height:840}});t.after(()=>page.close());await page.goto(url);await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ await page.getByRole('button',{name:'Master report',exact:true}).click();
+ await page.evaluate(()=>{window.print=()=>{window.printState={body:document.body.className,target:document.querySelector('.master-paper')?.className};};});
+ await page.getByRole('button',{name:'A4 portrait print'}).click();
+ const state=await page.evaluate(()=>window.printState);assert.match(state.body,/master-portrait/);assert.match(state.target,/master-paper/);
+ const mark=async landscape=>page.evaluate(landscape=>{document.body.className='print-draft '+(landscape?'master-landscape':'master-portrait');document.querySelector('[data-master-report] .report-scroll').closest('.card').classList.add('print-target','master-paper');},landscape);
+ for(const landscape of [false,true]){
+  await mark(landscape);const pdf=await page.pdf({preferCSSPageSize:true}),data=pdf.toString('latin1'),boxes=[...data.matchAll(/\/MediaBox\s*\[0 0 ([\d.]+) ([\d.]+)\]/g)];
+  assert.equal(boxes.length,1);const w=Number(boxes[0][1]),h=Number(boxes[0][2]);assert(Math.abs(w-(landscape?842:595))<3);assert(Math.abs(h-(landscape?595:842))<3);
+ }
+});

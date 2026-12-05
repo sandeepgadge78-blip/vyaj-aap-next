@@ -1,3 +1,4 @@
+import {masterMonthlyReport,masterMonthlyCsv} from './master-report.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft} from './document-workflows.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary} from './notifications.mjs';
 import {dashboardView} from './dashboard.mjs';
@@ -49,6 +50,12 @@ export async function openWebBusiness({name,owner,key,gate,session}){
           guard();if(required)gate.consumeCritical(session,permit,required,digest);
           return service.commit(commands,revision,anchor);
         }});
+      },
+      masterReport:(a,month,asOf)=>read(a,b=>masterMonthlyReport(b,month,asOf)),
+      async prepareMasterCsv(anchor,month,asOf){
+        const state=await read(anchor,b=>masterMonthlyCsv(masterMonthlyReport(b,month,asOf)));
+        const digest=await sha(['business-master-csv-v1',name,owner,anchor,state.data]);guard();
+        return Object.freeze({digest,download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return new Blob([state.data],{type:'text/csv;charset=utf-8'});}});
       },
       activityExplorer:(a,filters)=>read(a,b=>activityExplorer(b,filters)),
       documents:(a,customer,filters)=>read(a,b=>b.documents(customer,filters)),

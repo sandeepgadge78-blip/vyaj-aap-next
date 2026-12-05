@@ -21,6 +21,8 @@ async function open(f,suffix='a',bytes=f.data.bytes){
    initialize:()=>service.initialize(),inspect:()=>service.inspectRecovery(),lock:()=>gate.lock(),close:()=>service.close(),
    async commit(events,rev,anchor,approved=true){const copy=events.map(e=>((e.kind==='open-account'&&e.event.kind==='open-loan')||e.kind==='convert-account')?{...e,event:{...e.event,terms:{...e.event.terms,rate:parseRate('10')}}}:e);
     plan=await service.prepareCommit(copy,rev,anchor);return plan.commit(plan.action&&approved?await permit(plan.action,plan.digest):{});},
+   master:(anchor,month,asOf)=>service.masterReport(anchor,month,asOf),
+   async masterCsv(anchor,month,asOf,approved=true){const plan=await service.prepareMasterCsv(anchor,month,asOf);return plan.download(approved?await permit('export',plan.digest):{}).text();},
    activity:(anchor,filters)=>service.activityExplorer(anchor,filters),
    async activityCsv(anchor,filters,approved=true){const plan=await service.prepareActivityCsv(anchor,filters);return plan.download(approved?await permit('export',plan.digest):{}).text();},
    documents:(anchor,customer,filters)=>service.documents(anchor,customer,filters),document:(anchor,customer,id)=>service.document(anchor,customer,id),
@@ -180,4 +182,13 @@ test('activity explorer and filtered CSV enforce owner session, anchor and criti
  assert.match(await f.call(p,'activityCsv',r.anchor,filters),/65000\.00/);
  await assert.rejects(f.call(p,'activity',i.anchor,filters),/ANCHOR_CONFLICT/);
  await f.call(p,'lock');await assert.rejects(f.call(p,'activity',r.anchor,filters),/SESSION_DENIED/);
+});
+
+test('master report encrypted anchor and PIN CSV export',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor);
+ assert.equal((await f.call(p,'master',r.anchor,'2026-12',date)).data.totals.original,6500000n);
+ await assert.rejects(f.call(p,'masterCsv',r.anchor,'2026-12',date,false),/CRITICAL_DENIED/);
+ assert.match(await f.call(p,'masterCsv',r.anchor,'2026-12',date),/65000\.00/);
+ await assert.rejects(f.call(p,'master',i.anchor,'2026-12',date),/ANCHOR_CONFLICT/);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'master',r.anchor,'2026-12',date),/SESSION_DENIED/);
 });

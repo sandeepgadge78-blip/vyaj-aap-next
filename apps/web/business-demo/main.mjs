@@ -1,3 +1,4 @@
+import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells} from './packages/accounts/src/master-report.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} from './packages/accounts/src/notifications.mjs';
 import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
@@ -331,6 +332,37 @@ function termsEditor(a){
  for(const x of [rate,period,method,flat,effective])x.addEventListener('input',()=>preview.replaceChildren());
  $('panel').append(n);
 }
+function reportPreview(){
+ $('panel').querySelector('[data-master-report]')?.remove();
+ const n=card('Master monthly report — 13 columns',['Synthetic only. A4 portrait print preview; detailed landscape optional.']);
+ n.dataset.masterReport='true';const ym=field(n,'Report month','month',$('month').value||date.slice(0,7)),out=el('div');let current=null;
+ function refresh(){
+  out.replaceChildren();current=null;const r=masterMonthlyReport(b,ym.value,date);current=r;
+  const paper=card('Master report '+r.month,[r.from+' — '+r.to,r.notes]),wrap=el('div',undefined,'report-scroll'),table=el('table',undefined,'master-table');
+  const header=el('thead'),hr=el('tr');for(const [i,c] of masterColumns.entries()){const label=['ग्राहक नाव','मोबाईल','जामीनदार','मूळ मुद्दल','सध्याचे मुद्दल','दर','व्याज जमा','मागील बाकी','एकूण बाकी','वायदा','अ‍ॅडव्हान्स','उधारी','कॅशबुक'][i];const th=el('th',label);th.title=c;hr.append(th);}header.append(hr);table.append(header);
+  const body=el('tbody');for(const row of r.rows){const tr=el('tr');for(const x of masterCells(row))tr.append(el('td',x));body.append(tr);}table.append(body);
+  const totals=el('tfoot'),tr=el('tr');for(const x of masterCells({...r.totals,name:'Grand total',mobile:'',guarantor:'',rate:'',promise:''}))tr.append(el('td',x));totals.append(tr);table.append(totals);
+  wrap.append(table);paper.append(wrap,el('p','Unlinked cashbook '+rupees(r.unallocatedCashbook)+' · Journal net '+rupees(r.journalNet)));
+  const controls=el('div',undefined,'actions');controls.append(button('Master CSV preview',()=>{if(current)out.append(draftBox('Master CSV',masterMonthlyCsv(current)));}),
+   button('A4 portrait print',()=>printReport(paper,false)),button('A4 landscape print',()=>printReport(paper,true)),
+   button('Month closing review',()=>{const locked=b.history().filter(c=>c.kind==='finance'&&c.event.kind==='lock').at(-1)?.event.through??'None';
+    out.append(card('Month closing readiness',['Report month '+r.month,'Locked through '+locked,'Journal net '+rupees(r.journalNet),'Verified permanent month-end backup and statement archive not available in this demo. No lock or archive created.']));}));
+  out.append(paper,controls);
+ }
+ function printReport(paper,landscape){const cls=landscape?'master-landscape':'master-portrait';document.body.classList.add('print-draft',cls);paper.classList.add('print-target','master-paper');try{window.print();}finally{document.body.classList.remove('print-draft',cls);paper.classList.remove('print-target','master-paper');}}
+ n.append(button('Refresh master report',refresh),out,button('Close master report',()=>n.remove()));
+ ym.addEventListener('change',()=>{try{refresh();}catch(e){out.replaceChildren();$('message').textContent=e.message;}});$('panel').append(n);refresh();
+}
+function cashbookPreview(){
+ $('panel').querySelector('[data-cashbook-review]')?.remove();
+ const n=card('Cashbook journal review',['Ledger reconciliation only — actual bank statement and approved opening balances are pending.']);n.dataset.cashbookReview='true';
+ const from=field(n,'Cashbook from','date',date.slice(0,7)+'-01'),to=field(n,'Cashbook to','date',date),out=el('div');
+ function refresh(){out.replaceChildren();const s=b.viewAt(to.value),r=s.report(from.value,to.value);
+  out.append(card('Cashbook totals',['Incoming '+rupees(r.liquidIn),'Outgoing '+rupees(r.liquidOut),'Net '+rupees(r.netLiquid),'Income '+rupees(r.income),'Expense '+rupees(r.expense),'Accrual result '+rupees(r.accrualResult),'Trial debit '+rupees(r.trialDebit),'Trial credit '+rupees(r.trialCredit)]));
+  for(const row of r.rows.filter(x=>x.liquid||x.kind==='income'||x.kind==='expense'||x.kind==='equity'))out.append(card(row.id,['Opening '+rupees(row.opening),'Debit '+rupees(row.debit),'Credit '+rupees(row.credit),'Closing '+rupees(row.closing)]));
+ }
+ n.append(button('Refresh cashbook',refresh),out,button('Close cashbook',()=>n.remove()));$('panel').append(n);refresh();
+}
 function render(){
  const ym=$('month').value;$('summary').replaceChildren();$('panel').replaceChildren();$('tabs').replaceChildren();
  renderDashboard();renderNotice();$('customer-toolbar').hidden=privateMode;$('activity-shortcuts').hidden=privateMode;
@@ -408,6 +440,8 @@ function render(){
   $('panel').append(n,g,documentTools(v),calculatorTools());
  }
 }
+$('master-shortcut').addEventListener('click',()=>{if(!privateMode){try{reportPreview();}catch(e){$('message').textContent=e.message;}}});
+$('cashbook-shortcut').addEventListener('click',()=>{if(!privateMode){try{cashbookPreview();}catch(e){$('message').textContent=e.message;}}});
 $('new-profile-shortcut').addEventListener('click',()=>{if(!privateMode)profileEditor();});
 $('day-shortcut').addEventListener('click',()=>{if(!privateMode)openActivity('day',date);});
 $('month-shortcut').addEventListener('click',()=>{if(!privateMode)openActivity('month',$('month').value||date.slice(0,7));});
