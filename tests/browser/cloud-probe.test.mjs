@@ -17,13 +17,39 @@ test('isolated auth probe loads pinned SDK locally, rejects unconfirmed config a
  const browser=await chromium.launch({executablePath:process.env.VYAJ_TEST_CHROMIUM,headless:true});t.after(()=>browser.close());
  const page=await browser.newPage();const external=[];
  await page.route('**/*',route=>{if(route.request().url().startsWith(base+'/'))return route.continue();external.push(route.request().url());return route.abort();});
- await page.goto(base);assert.equal(await page.locator('#email-signin').isDisabled(),true);
+ await page.goto(base);assert.equal(await page.locator('#email-signin').isDisabled(),true);assert.equal(await page.locator('#enroll').isDisabled(),true);
  await page.locator('#configure').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Stopped'));
  await page.locator('#api-key').fill('AIza'+'x'.repeat(35));await page.locator('#app-id').fill('1:1234:web:abcdef');await page.locator('#owner').fill('synthetic-owner');
  await page.locator('#demo-confirm').check();await page.locator('#configure').click();
  await page.waitForFunction(()=>!document.querySelector('#email-signin').disabled);
- assert.equal(await page.locator('#verify').isDisabled(),true);assert.deepEqual(external,[]);
+ assert.equal(await page.locator('#verify').isDisabled(),true);assert.equal(await page.locator('#enroll').isEnabled(),true);assert.deepEqual(external,[]);
  await page.locator('#signout').click();await page.waitForFunction(()=>!document.querySelector('#configure').disabled);
  assert.equal(await page.locator('#api-key').inputValue(),'');assert.equal(await page.locator('#owner').inputValue(),'');assert.equal(await page.locator('#password').inputValue(),'');
+ assert.deepEqual(external,[]);
+ // SDK boundary simulation: only the confirmed demo UID can request verification.
+ await page.route(base+'/firebase-auth.js',route=>route.fulfill({contentType:'application/javascript',body:`
+ export const inMemoryPersistence={},browserPopupRedirectResolver={};
+ export const initializeAuth=app=>({app,currentUser:null,authStateReady:async()=>{}});
+ export const onIdTokenChanged=(auth,callback)=>{queueMicrotask(callback);return ()=>{};};
+ export const GoogleAuthProvider=class {};
+ export const signInWithPopup=async()=>{throw Error('not used');};
+ export const signInWithEmailAndPassword=async(auth,email)=>({user:auth.currentUser={uid:email.split('@')[0],isAnonymous:false,emailVerified:false}});
+ export const getIdTokenResult=async user=>({claims:{aud:'vyaj-infinity-x-demo',iss:'https://securetoken.google.com/vyaj-infinity-x-demo',sub:user.uid,firebase:{sign_in_provider:'password'}}});
+ export const sendEmailVerification=async()=>{window.__sent=(window.__sent||0)+1;};
+ export const signOut=async auth=>{auth.currentUser=null;window.__signedOut=(window.__signedOut||0)+1;};
+ `}));
+ await page.reload();
+ await page.locator('#api-key').fill('AIza'+'x'.repeat(35));await page.locator('#app-id').fill('1:1234:web:abcdef');await page.locator('#owner').fill('synthetic-owner');
+ await page.locator('#demo-confirm').check();await page.locator('#configure').click();
+ await page.waitForFunction(()=>!document.querySelector('#enroll').disabled);
+ for(const [email,expected,sent] of [['wrong@example.test','Stopped:',0],['synthetic-owner@example.test','Verification email sent.',1]]){
+  await page.locator('#email').fill(email);await page.locator('#password').fill('temporary-test');
+  await page.locator('#enroll').click();
+  await page.waitForFunction(prefix=>document.querySelector('#status').textContent.startsWith(prefix)&&!document.querySelector('#enroll').disabled,expected);
+  assert.equal(await page.evaluate(()=>window.__sent||0),sent);
+  assert.equal(await page.locator('#verify').isDisabled(),true);
+  assert.equal(await page.locator('#password').inputValue(),'');
+ }
+ assert.equal(await page.evaluate(()=>window.__signedOut),2);
  assert.deepEqual(external,[]);
 });

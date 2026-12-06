@@ -8,7 +8,7 @@ let app,auth,gate,verifier,pin,busy=false,epoch=0,signedIn=false;
 const status=message=>{$('status').textContent=message;};
 function buttons(connected){
  for(const id of ['api-key','app-id','owner','demo-confirm','configure'])$(id).disabled=busy||connected;
- for(const id of ['email','password','email-signin','google-signin'])$(id).disabled=busy||!connected||signedIn;
+ for(const id of ['email','password','email-signin','google-signin','enroll'])$(id).disabled=busy||!connected||signedIn;
  $('verify').disabled=busy||!signedIn;$('signout').disabled=busy||!connected;
 }
 async function dispose(){
@@ -42,6 +42,25 @@ async function login(kind){
  }catch{try{await dispose();}catch{}status('Stopped: sign-in failed or owner mismatch. No data accessed.');}
  finally{busy=false;buttons(Boolean(gate));}
 }
+// Enrollment is intentionally separate from the owner gateway: no unlock or financial session.
+$('enroll').addEventListener('click',async()=>{
+ if(busy||!gate||signedIn)return;
+ busy=true;buttons(true);
+ const email=$('email').value.trim(),password=$('password').value,owner=$('owner').value.trim();
+ $('password').value='';
+ let message='Stopped: demo email verification failed.';
+ try{
+  const {user}=await sdk.signInWithEmailAndPassword(auth,email,password);
+  const {claims:c}=await sdk.getIdTokenResult(user,true);
+  if(user.uid!==owner||user.isAnonymous!==false||c.aud!==project||c.iss!=='https://securetoken.google.com/'+project||c.sub!==owner||c.firebase?.sign_in_provider!=='password')throw Error('OWNER_DENIED');
+  if(user.emailVerified===true)message='Email already verified. Enter password and sign in normally.';
+  else{await sdk.sendEmailVerification(user);message='Verification email sent. Open the email link, then enter password and sign in normally.';}
+ }catch(e){const code=e?.code; if(typeof code==='string'&&/^auth\/[a-z-]{1,80}$/.test(code))message+=' '+code;}
+ finally{
+  try{await sdk.signOut(auth);}catch{try{await dispose();}catch{}message='Stopped: could not verify sign-out. Reload the page.';}
+  busy=false;buttons(Boolean(gate));status(message);
+ }
+});
 $('configure').addEventListener('click',configure);
 $('email-signin').addEventListener('click',()=>login('email'));
 $('google-signin').addEventListener('click',()=>login('google'));
