@@ -177,9 +177,11 @@ function pruneMonthInTx(copiesStore,clocksStore,partition,targetMonth,clock,rete
   };
 }
 
-export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,seal,verify,autoPromoteMonthly=true}){
+export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,seal,verify,autoPromoteMonthly=true,captureMonthEnd=false}){
   const partition=[owner,stream];
   const retentionKey=[...partition,'retention'];
+  const weeklyKey=[...partition,'weekly-readback'];
+  const week=7*24*60*60*1000;
   let connection,closed=false,generation=0,timer;
   const guard=()=>{if(closed)throw new Error('VAULT_CLOSED');gate.assert(session,owner);};
   async function db(){
@@ -190,6 +192,16 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
     return result;
   }
   function stop(){generation++;clearTimeout(timer);}
+  function weeklyRecord(raw,now){
+    if(raw===undefined)return {verifiedAt:null,snoozedUntil:null};
+    if(!raw||Object.keys(raw).length!==2||!(raw.verifiedAt===null||Number.isSafeInteger(raw.verifiedAt)&&raw.verifiedAt>=0&&raw.verifiedAt<=now)||
+       !(raw.snoozedUntil===null||Number.isSafeInteger(raw.snoozedUntil)&&raw.snoozedUntil>=0&&raw.snoozedUntil<=now+week))throw Error('VAULT_WEEKLY_CLOCK');
+    return raw;
+  }
+  function weeklyView(raw,now){
+    const state=weeklyRecord(raw,now),dueAt=state.verifiedAt===null?null:state.verifiedAt+week;
+    return Object.freeze({...state,dueAt,due:(dueAt===null||now>=dueAt)&&(state.snoozedUntil===null||now>=state.snoozedUntil)});
+  }
   async function keyDigest(secret){
     if(!isHash(secret))throw new TypeError('SCHEDULE_CONFIG');
     return digest(encoder.encode(JSON.stringify(['vyaj-vault-key',owner,stream,secret])));
@@ -274,7 +286,12 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
     }
     const payload=await snapshot();
     const content=await contentId(secret,payload);
-    const archive=previous?.content===content?null:await seal(payload,secret);
+    // The final calendar-day envelope is the one justified exception to changed-only
+    // scheduling; an earlier identical encrypted copy is not an authenticated month-end copy.
+    const finalDay=captureMonthEnd&&today.date===monthEnd(today.month);
+    const needsDatedCopy=finalDay&&prevCopy&&previous.content===content&&(await verifyCopyWithSecret(prevCopy,secret)).summary.createdBusinessDate!==today.date;
+    const archive=previous?.content===content&&!needsDatedCopy?null:await seal(payload,secret);
+    if(archive&&typeof verify==='function')await verifyCopyWithSecret(archive,secret);
     active();
     return transaction(handle,['clocks','copies'],'readwrite',(tx,read)=>{
       const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
@@ -672,6 +689,40 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
         assertDestination();
         return Object.freeze({...receipt,receipt:stored});
       }});
+    },
+    async weeklyReadbackStatus(){
+      const h=await db(),now=Date.now();
+      const result=await transaction(h,['clocks'],'readonly',(tx,read)=>read(tx.objectStore('clocks').get(weeklyKey),raw=>weeklyView(raw,now)));guard();return result;
+    },
+    async snoozeWeeklyReadback(days){
+      if(![1,3,7].includes(days))throw Error('VAULT_SNOOZE');
+      const h=await db(),now=Date.now();
+      return transaction(h,['clocks'],'readwrite',(tx,read)=>{const store=tx.objectStore('clocks');
+        read(store.get(weeklyKey),raw=>{guard();const state=weeklyRecord(raw,now),next={...state,snoozedUntil:now+days*86400000};store.put(next,weeklyKey);return weeklyView(next,now);});
+      });
+    },
+    // Read-back from caller-selected files is evidence of bytes, not proof of physical storage location.
+    async reviewReadback(time,secret,deviceFile,driveFile=null){
+      guard();if(!Number.isSafeInteger(time)||time<0)throw Error('VAULT_TIME');
+      const keyId=await keyDigest(secret),h=await db();await verifyKeyMatch(h,keyId);
+      const copy=await copyAt(h,time),verified=await verifyCopyWithSecret(copy,secret);
+      async function match(file){
+        if(!(file instanceof Blob)||file.size!==copy.file.size||await digest(await file.arrayBuffer())!==copy.fingerprint)throw Error('VAULT_READBACK_MISMATCH');
+        await verifyCopyWithSecret({file,fingerprint:copy.fingerprint},secret);guard();
+      }
+      await match(deviceFile);if(driveFile!==null)await match(driveFile);
+      const payload=await snapshot();guard();
+      const current=Array.isArray(payload.log)&&Array.isArray(verified.log)&&verified.log.length<=payload.log.length&&verified.log.every((x,i)=>JSON.stringify(x)===JSON.stringify(payload.log[i]));
+      if(!current)throw Error('VAULT_READBACK_DIVERGED');
+      if(verified.log.length===payload.log.length&&verified.summary.pendingEvents===0&&payload.log.length===payload.headRevision){
+        const now=Date.now();
+        await transaction(h,['clocks'],'readwrite',(tx,read)=>{const store=tx.objectStore('clocks');
+          read(store.get(weeklyKey),raw=>{guard();weeklyRecord(raw,now);store.put({verifiedAt:now,snoozedUntil:null},weeklyKey);});
+        });guard();
+      }
+      return {summary:verified.summary,log:verified.log,currentLog:payload.log,currentPending:payload.log.length-payload.headRevision,
+        fingerprint:copy.fingerprint,deviceBytesMatched:true,driveBytesMatched:driveFile!==null,
+        exactHead:verified.log.length===payload.log.length,sourceProvenanceVerified:false};
     },
     async prepareDownload(time){
       if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');

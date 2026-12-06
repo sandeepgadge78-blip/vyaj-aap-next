@@ -73,7 +73,7 @@ export function activityExplorer(ledger,{date,month:ym,query='',bucket='all',flo
     return Object.freeze({...r,account,customer,name,label,group,origin:'recorded-event',voided:corrected.has(r.id)});
   });
   const selected=detailed.filter(r=>(bucket==='all'||bucket===r.group)&&(cat==='all'||cat===r.category)&&
-    (flow==='all'||flow==='in'&&r.incoming>0n&&!r.correction&&!r.voided||flow==='out'&&r.outgoing>0n&&!r.correction&&!r.voided||
+    (flow==='all'||flow==='in'&&r.incoming>0n&&!r.correction&&!r.voided&&!r.internalTransfer||flow==='out'&&r.outgoing>0n&&!r.correction&&!r.voided&&!r.internalTransfer||
     flow==='noncash'&&r.financial&&r.incoming===0n&&r.outgoing===0n||flow==='correction'&&(r.correction||r.voided)||flow==='metadata'&&!r.financial)&&
     (!q||matched.has(r.customer)||[r.id,r.account,r.relatedAccount,r.category,r.label].some(x=>String(x??'').toLowerCase().includes(q))));
   const report=snapshot.report(from,to);

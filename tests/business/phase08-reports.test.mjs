@@ -1,0 +1,41 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {BusinessLedger} from '../../packages/accounts/src/business-ledger.mjs';
+import {masterPages} from '../../packages/accounts/src/master-report.mjs';
+import {masterXlsx,workbook} from '../../packages/accounts/src/report-xlsx.mjs';
+import {parseStatement,reconcileBank} from '../../packages/accounts/src/bank-reconciliation.mjs';
+import {activityExplorer} from '../../packages/accounts/src/business-views.mjs';
+const date='2026-12-05',owner='demo';
+const transfer=(id,amount=12345n)=>({owner,id,date,kind:'cashbook-entry',classification:'transfer',medium:'cash',amount,note:'Synthetic'});
+const expense=(id,amount=100n)=>({...transfer(id,amount),classification:'expense',medium:'bank'});
+const statement=(rows)=>parseStatement('Date,Reference,Direction,Amount\n'+rows.join('\n'));
+test('report groups reconcile every amount; exact decimal XLSX text and no formula or external relationship',async()=>{
+ const big=123456789012345678901234n,keys=['original','principal','interestPaid','pastDue','totalDue','wallet','udhaari','cashbook'];
+ const rows=Array.from({length:21},(_,i)=>({name:i===0?'=HYPERLINK("<sample>")':'मराठी & sample',mobile:'0000000001',guarantor:'',rate:'10%',promise:'',...Object.fromEntries(keys.map(k=>[k,k==='principal'?(i===0?big:100n):0n]))}));
+ const totals=Object.fromEntries(keys.map(k=>[k,rows.reduce((a,r)=>a+r[k],0n)])),r={month:'2026-12',from:date,to:date,rows,totals,unallocatedCashbook:0n,journalNet:0n,notes:'Synthetic'};
+ const pages=masterPages(r);assert.deepEqual(pages.map(p=>p.rows.length),[10,10,1]);assert.equal(pages.reduce((s,p)=>s+p.totals.principal,0n),totals.principal);
+ assert.throws(()=>masterPages({...r,totals:{...totals,principal:0n}}),/REPORT_PAGE_RECONCILE/);
+ const blob=masterXlsx(r),raw=new Uint8Array(await blob.arrayBuffer()),v=new DataView(raw.buffer);
+ assert.equal(v.getUint32(0,true),0x04034b50);assert.equal(v.getUint32(raw.length-22,true),0x06054b50);
+ const text=new TextDecoder().decode(raw);
+ assert.match(text,/1234567890123456789012\.34/);assert.match(text,/t="inlineStr"/);assert.match(text,/=HYPERLINK\(&quot;&lt;sample&gt;&quot;\)/);
+ assert(!text.includes('<f>'));assert(!text.includes('TargetMode="External"'));assert.throws(()=>workbook([{name:'bad/name',rows:[]}]),/XLSX_NAME/);
+});
+test('bank reconciliation exact posted bank legs including internal transfers, no double counting, no writes',()=>{
+ const b=new BusinessLedger(owner);b.commit([transfer('transfer'),expense('expense')],0n);
+ const original=b.snapshot(),r=reconcileBank(b,{from:date,to:date,opening:0n,closing:12245n,rows:statement([date+',a,in,123.45',date+',b,out,1.00'])});
+ assert.equal(r.candidates.length,2);assert(r.exactCandidateSet);assert.equal(r.independentlyVerified,false);
+ const view=activityExplorer(b,{date,flow:'in'});assert.equal(view.filtered.rows.length,0);assert.equal(view.all.actualIncoming,0n);
+ assert.deepEqual(b.snapshot(),original);
+});
+test('duplicate references, ambiguous amounts, wrong balance, corrected entry and unpaired rows rejected or surfaced',()=>{
+ const b=new BusinessLedger(owner);b.commit([transfer('one'),transfer('two'),expense('err')],0n);
+ b.commit([{owner,id:'reverse',date,kind:'cashbook-correction',target:'err',reason:'entry-error-no-funds-moved'}],3n);
+ const opts={from:date,to:date,opening:0n,closing:24690n};
+ const r=reconcileBank(b,{...opts,rows:statement([date+',a,in,123.45',date+',b,in,123.45'])});
+ assert.equal(r.ambiguous.length,1);assert.equal(r.candidates.length,0);assert(!r.exactCandidateSet);assert.equal(r.ledgerOnly.length,0);
+ assert.throws(()=>reconcileBank(b,{...opts,rows:statement([date+',a,in,123.45',date+',a,in,123.45'])}),/BANK_STATEMENT_ROW/);
+ const mismatch=reconcileBank(b,{...opts,closing:0n,rows:statement([date+',x,out,0.01'])});
+ assert(!mismatch.statementBalanced);assert.equal(mismatch.statementOnly.length,1);assert.equal(mismatch.ledgerOnly.length,2);
+ assert.throws(()=>parseStatement('Date,Reference,Direction,Amount\n2026-12-05,a,in,0.001'),/MONEY_FORMAT/);
+});

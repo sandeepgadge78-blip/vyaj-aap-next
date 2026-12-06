@@ -303,3 +303,43 @@ test('Phase 07 cashbook preview/correction and profile/mode settings are usable'
  assert.match(await page.locator('#panel svg.qr').getAttribute('aria-label'),/^upi:\/\/pay\?pa=sample%40example/);
  await page.locator('#privacy').click();assert.equal(await page.locator('#settings').textContent(),'');
 });
+
+test('Phase 08 actual XLSX download and read-only bank statement reconciliation',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);
+ await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ await page.getByRole('button',{name:'Master report',exact:true}).click();
+ const download=page.waitForEvent('download');await page.getByRole('button',{name:'Master XLSX'}).click();
+ const file=await download;assert.match(file.suggestedFilename(),/master-2026-12.xlsx/);
+ const path=await file.path(),raw=await readFile(path);assert.equal(raw.readUInt32LE(0),0x04034b50);
+ await page.getByRole('button',{name:'Cashbook review',exact:true}).click();
+ await page.getByLabel('Statement opening INR').evaluate(n=>{n.value='0';});
+ await page.getByLabel('Statement closing INR').evaluate(n=>{n.value='1500';});
+ await page.getByLabel('Statement CSV').evaluate(n=>{n.value='Date,Reference,Direction,Amount\n2026-12-05,sample,in,1500';});
+ await page.getByRole('button',{name:'Review bank statement'}).click();
+ assert.match(await page.locator('[data-cashbook-review]').textContent(),/Exact candidate set — NOT independently verified/);
+ assert.match(await page.locator('[data-cashbook-review]').textContent(),/sample ↔ pay1/);
+ await page.locator('#privacy').click();assert.equal(await page.locator('[data-cashbook-review]').count(),0);
+});
+test('Phase 08 multi-group A4 report includes each account exactly once and grand totals',async t=>{
+ const page=await browser.newPage({viewport:{width:1280,height:840}});t.after(()=>page.close());await page.goto(url);
+ await page.locator('#summary .metric').first().waitFor({timeout:5000});
+ for(let i=0;i<8;i++){
+  await page.getByRole('button',{name:'New sample account'}).click();
+  await page.getByLabel('Account type').selectOption('udhaari');
+  await page.getByLabel('Account label').evaluate((n,i)=>{n.value='Synthetic '+i;},i);
+  await page.getByLabel('Opening principal INR').evaluate(n=>{n.value='1.23';});
+  await page.getByRole('button',{name:'Preview new account'}).click();
+  await page.getByRole('button',{name:'Confirm sample opening'}).click();
+ }
+ await page.getByRole('button',{name:'Master report',exact:true}).click();
+ assert.equal(await page.locator('[data-master-report] tbody tr').count(),11);
+ await page.evaluate(()=>{window.print=()=>{globalThis.printCapture=document.querySelector('.master-groups').outerHTML;};});
+ await page.getByRole('button',{name:'A4 portrait print'}).click();
+ await page.evaluate(()=>{document.body.className='print-draft master-portrait';document.querySelector('[data-master-report]').insertAdjacentHTML('beforeend',globalThis.printCapture);});
+ assert.equal(await page.locator('.master-groups .master-group').count(),2);
+ assert.equal(await page.locator('.master-groups tbody tr').count(),11);
+ assert.equal(await page.locator('.master-groups .master-group tfoot').count(),2);
+ assert.match(await page.locator('.master-groups').textContent(),/Grand total/);
+ const pdf=await page.pdf({preferCSSPageSize:true}),boxes=[...pdf.toString('latin1').matchAll(/\/MediaBox\s*\[0 0 ([\d.]+) ([\d.]+)\]/g)];
+ assert.equal(boxes.length,3);assert(boxes.every(b=>Math.abs(Number(b[1])-595)<3&&Math.abs(Number(b[2])-842)<3));
+});

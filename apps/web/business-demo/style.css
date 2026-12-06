@@ -18,3 +18,4 @@
 #settings label,#guardian label{display:grid;gap:4px;margin:8px 0}
 #secure-shell label,#secure-vault label{display:grid;gap:4px;margin:8px 0}#secure-head{width:100%;font-family:monospace}#secure-shell a,#memory-warning a{color:inherit;text-decoration:underline}
 @media print{body.print-draft #secure-shell{display:none!important}}
+@media print{.master-groups .master-group{break-after:page;border:0;padding:0;margin:0;break-inside:auto}.master-groups .master-group h3{margin:0}.master-groups .master-table{min-width:0;table-layout:fixed}.master-groups .master-group .master-table tr{break-inside:avoid}}

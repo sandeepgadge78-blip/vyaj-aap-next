@@ -1,3 +1,5 @@
+import {masterXlsx,activityXlsx,annualXlsx,cashbookXlsx} from './report-xlsx.mjs';
+import {reconcileBank} from './bank-reconciliation.mjs';
 import {guardianAudit,guardianCompare} from '../../guardian/src/diagnostics.mjs';
 import {masterMonthlyReport,masterMonthlyCsv,scopedMonthlyReport,annualJournalReport} from './master-report.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft} from './document-workflows.mjs';
@@ -68,7 +70,7 @@ export async function openWebBusiness({name,owner,key,gate,session}){
       async projection(anchor){guard();const state=await service.read(anchor);guard();return Object.freeze({revision:state.revision,anchor:state.anchor,log:state.log});},
       openVault(getTrustedAnchor){
         guard();if(typeof getTrustedAnchor!=='function'||vaults.size)throw new Error('BUSINESS_VAULT_CONFIG');
-        const vault=createLocalBackupVault({name,owner,stream,gate:scopedGate,session,autoPromoteMonthly:false,
+        const vault=createLocalBackupVault({name,owner,stream,gate:scopedGate,session,autoPromoteMonthly:false,captureMonthEnd:true,
           snapshot:async()=>backupPayload(await getTrustedAnchor(),true),
           seal:async(payload,secret)=>{checkedArchive(payload,owner,restore);return sealArchive(payload,secret);},
           verify:async(file,secret)=>{const {payload,fingerprint}=await openArchive(file,secret,owner,stream);const {summary}=checkedArchive(payload,owner,restore);guard();return {summary,fingerprint,log:payload.log};}});
@@ -76,7 +78,19 @@ export async function openWebBusiness({name,owner,key,gate,session}){
         // Permanent finalization & cleanup deliberately unavailable: closure/independent destination proof pending.
         return Object.freeze({prepareSchedule:vault.prepareSchedule,stop:vault.stop,prepareConfigureRetention:vault.prepareConfigureRetention,
           prepareSaveCopy:vault.prepareSaveCopy,listEntries:vault.listEntries,status:vault.status,prepareDownload:vault.prepareDownload,
-          prepareDriveUpload:vault.prepareDriveUpload,driveUploadStatus:vault.driveUploadStatus});
+          prepareDriveUpload:vault.prepareDriveUpload,driveUploadStatus:vault.driveUploadStatus,weeklyReadbackStatus:vault.weeklyReadbackStatus,snoozeWeeklyReadback:vault.snoozeWeeklyReadback,
+          async reviewReadback(time,secret,device,drive,month){
+            if(typeof month!=='string'||!/^\d{4}-\d{2}$/.test(month))throw Error('VAULT_MONTH');
+            calendarDay(month+'-01');const [y,m]=month.split('-').map(Number),end=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);
+            const proof=await vault.reviewReadback(time,secret,device,drive);guard();
+            const current=restore(proof.currentLog),archive=restore(proof.log),prefix=current.viewAt(end).snapshot();
+            const lockedThrough=current.history().filter(c=>c.kind==='finance'&&c.event.kind==='lock').at(-1)?.event.through??null;
+            const monthEnd=proof.summary.createdBusinessDate===end&&archive.snapshot().length===prefix.length&&archive.snapshot().every((x,i)=>x===prefix[i]);
+            return Object.freeze({fingerprint:proof.fingerprint,archiveDate:proof.summary.createdBusinessDate,month,end,lockedThrough,
+              monthEnd,monthLocked:lockedThrough!==null&&lockedThrough>=month,deviceBytesMatched:proof.deviceBytesMatched,driveBytesMatched:proof.driveBytesMatched,
+              exactHead:proof.exactHead,pending:proof.summary.pendingEvents,currentPending:proof.currentPending,
+              sourceProvenanceVerified:false,permanentEligible:false,cleanupEligible:false});
+          }});
       },
       initialize(){guard();return service.initialize();},enrollExistingEmpty(){guard();return service.enrollExistingEmpty();},
       inspectRecovery(){guard();return service.inspectRecovery();},resumeRecovery(anchor,permit){guard();return service.resumeRecovery(anchor,permit);},
@@ -88,6 +102,21 @@ export async function openWebBusiness({name,owner,key,gate,session}){
           guard();if(required)gate.consumeCritical(session,permit,required,digest);
           return service.commit(commands,revision,anchor);
         }});
+      },
+      bankReconciliation:(a,options)=>read(a,b=>reconcileBank(b,options)),
+      async prepareXlsx(anchor,kind,options){
+        const state=await read(anchor,b=>{
+          if(kind==='master')return masterXlsx(options.scope?scopedMonthlyReport(b,options.month,options.asOf,options.scope):masterMonthlyReport(b,options.month,options.asOf));
+          if(kind==='activity')return activityXlsx(activityExplorer(b,options).filtered);
+          if(kind==='annual')return annualXlsx(annualJournalReport(b,options.year,options.asOf));
+          if(kind==='cashbook')return cashbookXlsx(b.viewAt(options.to).report(options.from,options.to),options.from,options.to);
+          if(kind==='passbook')return activityXlsx(passbook(b.viewAt(options.to),options.account,options.from,options.to,{part:options.part}));
+          if(kind==='custom')return activityXlsx(activityView(b.viewAt(options.to),options.from,options.to));
+          throw Error('REPORT_KIND');
+        });
+        const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await state.data.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
+        const digest=await sha(['business-xlsx-v1',name,owner,anchor,kind,fingerprint]);guard();
+        return Object.freeze({digest,download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return state.data;}});
       },
       masterReport:(a,month,asOf)=>read(a,b=>masterMonthlyReport(b,month,asOf)),
       scopedReport:(a,month,asOf,scope)=>read(a,b=>scopedMonthlyReport(b,month,asOf,scope)),

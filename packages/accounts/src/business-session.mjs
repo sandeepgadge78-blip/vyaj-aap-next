@@ -91,7 +91,7 @@ export class BusinessSession {
   });
  }
  async backupStatus(){
-  return this.#run(async epoch=>{this.#guard(epoch);const status=await this.#vault.status(),entries=await this.#vault.listEntries();this.#guard(epoch);return {status,entries};});
+  return this.#run(async epoch=>{this.#guard(epoch);const status=await this.#vault.status(),entries=await this.#vault.listEntries(),weekly=await this.#vault.weeklyReadbackStatus();this.#guard(epoch);return {status,entries,weekly};});
  }
  async scheduleBackup(secret,getPin,onError){
   return this.#run(async epoch=>{
@@ -114,6 +114,12 @@ export class BusinessSession {
    this.#guard(epoch);const permit=await this.#permit('export',plan.digest,getPin);this.#guard(epoch);
    const result=await plan.apply(permit);this.#guard(epoch);return result;
   });
+ }
+ async snoozeBackupReminder(days){
+  return this.#run(async epoch=>{this.#guard(epoch);const result=await this.#vault.snoozeWeeklyReadback(days);this.#guard(epoch);return result;});
+ }
+ async reviewBackupReadback(time,secret,device,drive,month){
+  return this.#run(async epoch=>{this.#guard(epoch);const result=await this.#vault.reviewReadback(time,secret,device,drive,month);this.#guard(epoch);return result;});
  }
  async downloadBackup(time,getPin){
   return this.#run(async epoch=>{

@@ -5,13 +5,13 @@ const owner='demo',date='2026-12-05';
 const profile={owner,id:'p',date,kind:'profile',event:{owner,id:'p',date,kind:'create',profile:{id:'c',role:'customer',name:'synthetic business',mobile:'',jobType:'',companyDept:'',retirementDate:'',note:'synthetic secret',guarantorText:'',extraGuarantorsText:''}}};
 const loan={owner,id:'o',date,kind:'open-account',customer:'c',label:'demo loan',event:{id:'o',date,kind:'open-loan',loan:'l',principal:6500000n,terms:{rate:{num:10n,den:100n},period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null},medium:'cash',compoundEnabled:false}};
 // Rate shape comes from the authoritative parser in browser, not a duplicated formula.
-async function open(f,suffix='a',bytes=f.data.bytes){
+async function open(f,suffix='a',bytes=f.data.bytes,wallClockTest=false){
  const p=await f.page();
- await p.evaluate(async ({name,bytes})=>{
+ await p.evaluate(async ({name,bytes,wallClockTest})=>{
   const {AppLockController}=await import('/packages/security/src/app-lock.mjs');
   const {openWebBusiness}=await import('/packages/accounts/src/web-business.mjs');
   const {parseRate}=await import('/dist/finance/core.js');
-  const gate=new AppLockController({owner:'demo',verifyOwner:async()=> 'demo',verifyPin:async p=>p==='123456'});
+  let monotonic=0;const gate=new AppLockController({owner:'demo',verifyOwner:async()=> 'demo',verifyPin:async p=>p==='123456',...(wallClockTest?{clock:()=>++monotonic}:{})});
   await gate.authenticate();const session=await gate.unlock('123456');
   const key=await crypto.subtle.importKey('raw',Uint8Array.from(bytes),'AES-GCM',false,['encrypt','decrypt']);
   const service=await openWebBusiness({name,owner:'demo',key,gate,session});
@@ -23,13 +23,16 @@ async function open(f,suffix='a',bytes=f.data.bytes){
     plan=await service.prepareCommit(copy,rev,anchor);return plan.commit(plan.action&&approved?await permit(plan.action,plan.digest):{});},
    startVault:async(anchor,secret,approved=true)=>{head=anchor;vault??=service.openVault(()=>head);const p=await vault.prepareSchedule(secret,()=>{});return p.start(approved?await permit('export',p.digest):{});},
    stopVault:()=>vault.stop(),
-   vaultStatus:()=>vault.status(),
+   vaultStatus:()=>vault.status(),weekly:()=>vault.weeklyReadbackStatus(),snooze:days=>vault.snoozeWeeklyReadback(days),
    vaultList:()=>vault.listEntries(),
    vaultDownload:async(time,approved=true)=>{const p=await vault.prepareDownload(time);const blob=p.download(approved?await permit('export',p.digest):{});return [...new Uint8Array(await blob.arrayBuffer())];},
    master:(anchor,month,asOf)=>service.masterReport(anchor,month,asOf),
    scoped:(anchor,month,asOf,scope)=>service.scopedReport(anchor,month,asOf,scope),annual:(anchor,year,asOf)=>service.annualReport(anchor,year,asOf),
    scopedCsv:async(anchor,month,asOf,scope,approved=true)=>{const p=await service.prepareScopedCsv(anchor,month,asOf,scope);return p.download(approved?await permit('export',p.digest):{}).text()},
    async masterCsv(anchor,month,asOf,approved=true){const plan=await service.prepareMasterCsv(anchor,month,asOf);return plan.download(approved?await permit('export',plan.digest):{}).text();},
+   async xlsx(anchor,kind,options,approved=true){const p=await service.prepareXlsx(anchor,kind,options);const file=p.download(approved?await permit('export',p.digest):{});return [...new Uint8Array(await file.arrayBuffer())];},
+   bank:(anchor,options)=>service.bankReconciliation(anchor,options),
+   reviewBackup:(time,secret,device,drive,month)=>vault.reviewReadback(time,secret,new Blob([Uint8Array.from(device)]),drive===null?null:new Blob([Uint8Array.from(drive)]),month),
    businessProfile:anchor=>service.businessProfile(anchor),cashbookEntries:anchor=>service.cashbookEntries(anchor),
    activity:(anchor,filters)=>service.activityExplorer(anchor,filters),
    async activityCsv(anchor,filters,approved=true){const plan=await service.prepareActivityCsv(anchor,filters);return plan.download(approved?await permit('export',plan.digest):{}).text();},
@@ -45,7 +48,7 @@ async function open(f,suffix='a',bytes=f.data.bytes){
    async restore(bytes,secret,approved=true){restore=await service.previewRestore(new Blob([Uint8Array.from(bytes)]),secret);return restore.apply(approved?await permit('restore',restore.digest):{});},
    async csv(anchor,approved=true){const csv=await service.prepareCsv(anchor,'2026-12-05','2026-12-05');return csv.download(approved?await permit('export',csv.digest):{}).text();}
   };
- },{name:'vyaj-demo-business-'+f.data.name.slice(10)+'-'+suffix,bytes});
+ },{name:'vyaj-demo-business-'+f.data.name.slice(10)+'-'+suffix,bytes,wallClockTest});
  return p;
 }
 test('one encrypted commit combines profile and financial account, persists on reload',async t=>{
@@ -248,4 +251,34 @@ test('cashbook and profile encrypted commit, critical approval, and archive roun
  assert.deepEqual((await f.call(q,'businessProfile',restored.anchor)).data,settings.profile);
  assert.deepEqual((await f.call(q,'cashbookEntries',restored.anchor)).data,(await f.call(p,'cashbookEntries',c.anchor)).data);
  assert.equal((await f.call(q,'day',restored.anchor)).data.net,0n);
+});
+
+test('Phase 08 owner-bound XLSX export requires PIN, bank review is read-only and backup bytes require independent proof',async t=>{
+ const f=await fixture(t),p=await open(f,'a',f.data.bytes,true),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor);
+ const opts={month:'2026-12',asOf:date};
+ await assert.rejects(f.call(p,'xlsx',r.anchor,'master',opts,false),/CRITICAL_DENIED/);
+ const bytes=await f.call(p,'xlsx',r.anchor,'master',opts);assert.deepEqual(bytes.slice(0,4),[80,75,3,4]);
+ const bank=await f.call(p,'bank',r.anchor,{from:date,to:date,opening:0n,closing:0n,rows:[]});
+ assert(bank.data.exactCandidateSet);assert(!bank.data.independentlyVerified);assert.equal(bank.revision,2n);
+ const secret='ab'.repeat(32);
+ await p.clock.setFixedTime(new Date('2026-12-30T06:00:00Z'));
+ assert.equal((await f.call(p,'startVault',r.anchor,secret)).status,'saved');await f.call(p,'stopVault');
+ await p.clock.setFixedTime(new Date('2026-12-31T06:00:00Z'));
+ assert.equal((await f.call(p,'startVault',r.anchor,secret)).status,'saved');await f.call(p,'stopVault');
+ await p.clock.setFixedTime(new Date('2026-12-31T12:00:00Z'));
+ assert.equal((await f.call(p,'startVault',r.anchor,secret)).status,'unchanged');await f.call(p,'stopVault');
+ assert.equal((await f.call(p,'vaultList')).length,2);
+ const [entry]=await f.call(p,'vaultList'),archive=await f.call(p,'vaultDownload',entry.time);
+ assert((await f.call(p,'weekly')).due);assert(!(await f.call(p,'snooze',1)).due);await assert.rejects(f.call(p,'snooze',100),/VAULT_SNOOZE/);
+ await assert.rejects(f.call(p,'reviewBackup',entry.time,secret,archive.slice(1),null,entry.businessDate.slice(0,7)),/READBACK_MISMATCH/);
+ const proof=await f.call(p,'reviewBackup',entry.time,secret,archive,archive,entry.businessDate.slice(0,7));
+ assert(proof.exactHead&&proof.deviceBytesMatched&&proof.driveBytesMatched);const weekly=await f.call(p,'weekly');assert(weekly.verifiedAt!==null&&!weekly.due&&weekly.snoozedUntil===null);assert(!proof.permanentEligible&&!proof.cleanupEligible&&!proof.sourceProvenanceVerified);
+ assert.equal((await f.call(p,'vaultStatus')).counts['monthly-permanent'],0);
+ await p.clock.setFixedTime(new Date('2027-01-01T06:00:00Z'));
+ const lock={owner,id:'close-dec',date:'2027-01-01',kind:'finance',event:{id:'close-dec',date:'2027-01-01',kind:'lock',through:'2026-12'}};
+ const closed=await f.call(p,'commit',[lock],2n,r.anchor);
+ await f.call(p,'startVault',closed.anchor,secret);await f.call(p,'stopVault');
+ const monthProof=await f.call(p,'reviewBackup',entry.time,secret,archive,archive,'2026-12');
+ assert(monthProof.monthEnd&&monthProof.monthLocked);assert(!monthProof.exactHead&&!monthProof.cleanupEligible);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'reviewBackup',entry.time,secret,archive,null,entry.businessDate.slice(0,7)),/SESSION_DENIED|APP_LOCKED/);
 });

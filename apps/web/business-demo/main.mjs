@@ -5,11 +5,13 @@ import {createDemoPinVerifier} from './packages/security/src/demo-pin-verifier.m
 import {createBackupRecoveryKey} from './packages/backup/src/browser-archive.mjs';
 import {loadDemoPreferences,saveDemoPreferences,presentationPreferences} from './packages/accounts/src/preferences.mjs';
 import {guardianAudit,guardianCompare} from './packages/guardian/src/diagnostics.mjs';
-import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells,scopedMonthlyReport,annualJournalReport} from './packages/accounts/src/master-report.mjs';
+import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells,masterPages,scopedMonthlyReport,annualJournalReport} from './packages/accounts/src/master-report.mjs';
+import {masterXlsx,activityXlsx,annualXlsx,cashbookXlsx} from './packages/accounts/src/report-xlsx.mjs';
+import {parseStatement,reconcileBank} from './packages/accounts/src/bank-reconciliation.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} from './packages/accounts/src/notifications.mjs';
 import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
-import {activityExplorer,activityCsv,shiftActivityDate,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
+import {activityExplorer,activityView,activityCsv,shiftActivityDate,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft,interestEstimate,emiEstimate,MAX_DOCUMENT_BYTES} from './packages/accounts/src/document-workflows.mjs';
 import {parseRupees,parseRate} from './dist/finance/core.js';
 const owner='demo',date='2026-12-05',secureMode=new URLSearchParams(location.search).get('secure')==='1';
@@ -108,6 +110,12 @@ async function commit(events,revision){
 }
 async function approveExport(text){
  if(secureMode){await shell.authorizePresentationExport(text,criticalPin);if(!secureActive)throw Error('SHELL_LOCKED');}
+}
+async function downloadXlsx(file,name){
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
+ await approveExport('XLSX:'+hash);
+ if(privateMode||secureMode&&!secureActive)return;
+ const url=URL.createObjectURL(file),link=el('a');link.href=url;link.download=name+'.xlsx';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function customerList(){
  if(privateMode){render();return;}
@@ -278,6 +286,7 @@ function openActivity(kind,initial){
  function move(delta){if(kind==='day')range.value=shiftActivityDate(range.value,delta);else{const [y,m]=range.value.split('-').map(Number),d=new Date(Date.UTC(y,m-1+delta,1)).toISOString().slice(0,7);if(d<'1900-01'||d>'2199-12')throw new Error('VIEW_MONTH');range.value=d;}refresh();}
  tools.append(button('Previous '+kind,()=>move(-1)),button('Next '+kind,()=>move(1)),button('Today',()=>{range.value=kind==='day'?date:date.slice(0,7);refresh();}),
  button('Reset activity filters',()=>{q.value='';group.value=flow.value=category.value='all';refresh();}),
+ button('Activity XLSX',()=>current&&downloadXlsx(activityXlsx(current.filtered),'activity-'+current.from)),
  button('CSV preview',()=>{if(current)detail.replaceChildren(draftBox('CSV — filtered rows',activityCsv(current.filtered)));}),
  button('Activity print preview',()=>{if(current){const f=current.filtered;detail.replaceChildren(draftBox('Activity print preview',[current.from+' — '+current.to,'Filtered rows: '+f.rows.length,'Actual incoming '+rupees(f.actualIncoming),'Actual outgoing '+rupees(f.actualOutgoing),'Journal net '+rupees(f.net),...f.rows.map(r=>r.date+' | '+r.category+' | '+(r.name||'—')+' | '+rupees(r.incoming)+' / '+rupees(r.outgoing))].join('\n')));}}),
  button('Close activity',()=>n.remove()));
@@ -429,13 +438,37 @@ function reportPreview(){
   const totals=el('tfoot'),tr=el('tr');for(const x of masterCells({...r.totals,name:'Grand total',mobile:'',guarantor:'',rate:'',promise:''}))tr.append(el('td',x));totals.append(tr);table.append(totals);
   wrap.append(table);paper.append(wrap,el('p','Unlinked cashbook '+rupees(r.unallocatedCashbook)+' · Journal net '+rupees(r.journalNet)));
   const controls=el('div',undefined,'actions');controls.append(button('Master CSV preview',()=>{if(current)out.append(draftBox('Master CSV',masterMonthlyCsv(current)));}),
-   button('A4 portrait print',()=>printReport(paper,false)),button('A4 landscape print',()=>printReport(paper,true)),
+   button('Master XLSX',()=>downloadXlsx(masterXlsx(r),'master-'+r.month)),
+   button('A4 portrait print',()=>printReport(paper,false,r)),button('A4 landscape print',()=>printReport(paper,true,r)),
    button('Month closing review',()=>{const locked=b.history().filter(c=>c.kind==='finance'&&c.event.kind==='lock').at(-1)?.event.through??'None';
     out.append(card('Month closing readiness',['Report month '+r.month,'Locked through '+locked,'Journal net '+rupees(r.journalNet),'Verified permanent month-end backup and statement archive not available in this demo. No lock or archive created.']));}));
   out.append(paper,controls);
  }
- async function printReport(paper,landscape){await approveExport(paper.textContent);const cls=landscape?'master-landscape':'master-portrait';document.body.classList.add('print-draft',cls);paper.classList.add('print-target','master-paper');try{window.print();}finally{document.body.classList.remove('print-draft',cls);paper.classList.remove('print-target','master-paper');}}
- n.append(button('Refresh master report',refresh),out,button('Close master report',()=>n.remove()));
+ async function printReport(paper,landscape,r){
+  const groups=masterPages(r);let target=paper;
+  if(groups.length>1){
+   target=el('div',undefined,'master-groups');
+   for(const [i,g] of groups.entries()){
+    const section=card('Master report '+r.month+' · Group '+(i+1)+' / '+groups.length,[r.from+' — '+r.to,r.scope?.name??'Whole business']);
+    section.classList.add('master-group');
+    const table=paper.querySelector('table').cloneNode(true),body=table.querySelector('tbody'),foot=table.querySelector('tfoot tr');
+    body.replaceChildren();for(const row of g.rows){const tr=el('tr');for(const x of masterCells(row))tr.append(el('td',x));body.append(tr);}
+    foot.replaceChildren();for(const x of masterCells({...g.totals,name:'Group subtotal',mobile:'',guarantor:'',rate:'',promise:''}))foot.append(el('td',x));
+    section.append(table);target.append(section);
+   }
+   const total=paper.querySelector('table').cloneNode(true);total.querySelector('tbody').remove();
+   target.append(card('Grand totals',[r.notes,'Unlinked cashbook '+rupees(r.unallocatedCashbook)+' · Journal net '+rupees(r.journalNet)]),total);
+  }
+  await approveExport(target.textContent);if(privateMode||!paper.isConnected)return;
+  if(target!==paper)paper.after(target);
+  const cls=landscape?'master-landscape':'master-portrait';document.body.classList.add('print-draft',cls);target.classList.add('print-target','master-paper');
+  try{window.print();}finally{document.body.classList.remove('print-draft',cls);target.classList.remove('print-target','master-paper');if(target!==paper)target.remove();}
+ }
+ const custom=card('Custom journal range',['Date range of recorded entries only.']);
+ const from=field(custom,'Custom from','date',date.slice(0,7)+'-01'),to=field(custom,'Custom to','date',date),result=el('div');
+ custom.append(button('Review custom range',()=>{result.replaceChildren();const v=activityView(b.viewAt(to.value),from.value,to.value);result.append(card('Custom journal totals',['Rows '+v.rows.length,'Actual incoming '+rupees(v.actualIncoming),'Actual outgoing '+rupees(v.actualOutgoing),'Journal net '+rupees(v.net)]),button('Custom XLSX',()=>downloadXlsx(activityXlsx(v),'journal-'+v.from)),draftBox('Custom CSV',activityCsv(v)));}),result);
+ for(const input of [from,to])input.addEventListener('input',()=>result.replaceChildren());
+ n.append(button('Refresh master report',refresh),out,custom,button('Close master report',()=>n.remove()));
  for(const input of [ym,scope])input.addEventListener('change',()=>{try{refresh();}catch(e){out.replaceChildren();$('message').textContent=e.message;}});$('panel').append(n);refresh();
 }
 function annualPreview(){
@@ -444,7 +477,7 @@ function annualPreview(){
  year.maxLength=4;
  const refresh=()=>{out.replaceChildren();const r=annualJournalReport(b,year.value,date);
   const rows=r.rows.map(x=>x.month+' · Income '+rupees(x.income)+' · Expense '+rupees(x.expense)+' · Cash net '+rupees(x.netLiquid));
-  out.append(card('Posted yearly totals',['Income '+rupees(r.totals.income),'Expense '+rupees(r.totals.expense),'Accrual result '+rupees(r.totals.accrualResult),'Cash net '+rupees(r.totals.netLiquid),r.notes,...rows]));
+  out.append(card('Posted yearly totals',['Income '+rupees(r.totals.income),'Expense '+rupees(r.totals.expense),'Accrual result '+rupees(r.totals.accrualResult),'Cash net '+rupees(r.totals.netLiquid),r.notes,...rows]),button('Annual XLSX',()=>downloadXlsx(annualXlsx(r),'annual-'+r.year)));
  };
  n.append(button('Review annual ledger',refresh),out,button('Close annual analytics',()=>n.remove()));$('panel').append(n);refresh();
 }
@@ -452,9 +485,10 @@ function cashbookPreview(){
  $('panel').querySelector('[data-cashbook-review]')?.remove();
  const n=card('Cashbook journal review',['Recorded journal movements, including internal transfers and corrections. Bank statement and opening balances are not verified.']);n.dataset.cashbookReview='true';
  const from=field(n,'Cashbook from','date',date.slice(0,7)+'-01'),to=field(n,'Cashbook to','date',date),out=el('div');
- function refresh(){out.replaceChildren();const s=b.viewAt(to.value),r=s.report(from.value,to.value);
+ function refresh(){out.replaceChildren();const start=from.value,end=to.value,s=b.viewAt(end),r=s.report(start,end);
   out.append(card('Cashbook totals',['Incoming '+rupees(r.liquidIn),'Outgoing '+rupees(r.liquidOut),'Net '+rupees(r.netLiquid),'Income '+rupees(r.income),'Expense '+rupees(r.expense),'Accrual result '+rupees(r.accrualResult),'Trial debit '+rupees(r.trialDebit),'Trial credit '+rupees(r.trialCredit)]));
-  for(const entry of s.cashbookEntries().filter(x=>x.date>=from.value&&x.date<=to.value)){
+  out.append(button('Cashbook XLSX',()=>downloadXlsx(cashbookXlsx(r,start,end),'cashbook-'+start)));
+  for(const entry of s.cashbookEntries().filter(x=>x.date>=start&&x.date<=end)){
    const item=card(entry.classification+' · '+entry.date,[rupees(entry.amount),entry.medium+(entry.classification==='transfer'?' → '+(entry.medium==='cash'?'bank':'cash'):''),entry.note,entry.correctedBy?'Corrected: '+entry.correctedBy:'Recorded']);
    if(entry.canCorrect&&entry.date===date&&s.revision===b.revision){const rev=b.revision;item.append(button('Correct erroneous entry',async()=>{
     if(!window.confirm('Confirm entry error only: no funds moved. This creates an audit reversal.'))return;
@@ -475,7 +509,17 @@ function cashbookPreview(){
   const confirm=card('Confirm cashbook entry',[rupees(c.amount),c.medium+' → '+destination,c.note,'Posting date: '+date]);
   confirm.append(button('Confirm cashbook entry',async()=>{await commit([c],rev);render();cashbookPreview();}));preview.append(confirm);
  }),preview);
- n.append(edit,button('Refresh cashbook',refresh),out,button('Close cashbook',()=>n.remove()));$('panel').append(n);refresh();
+ const bank=card('Bank statement reconciliation',['Synthetic statement only. Paste Date,Reference,Direction,Amount (in/out; INR). Exact candidates require independent review; no automatic posting.']);
+ const opening=field(bank,'Statement opening INR','text',''),closing=field(bank,'Statement closing INR','text',''),statement=field(bank,'Statement CSV','textarea','Date,Reference,Direction,Amount'),review=el('div');statement.maxLength=200000;
+ bank.append(button('Review bank statement',()=>{
+  review.replaceChildren();const result=reconcileBank(b,{from:from.value,to:to.value,opening:parseRupees(opening.value),closing:parseRupees(closing.value),rows:parseStatement(statement.value)});
+  review.append(card('Reconciliation review',[result.exactCandidateSet?'Exact candidate set — NOT independently verified':'Unresolved discrepancies','Ledger opening '+rupees(result.ledgerOpening)+' · closing '+rupees(result.ledgerClosing),'Statement calculated closing '+rupees(result.computedClosing),'Statement balance '+(result.statementBalanced?'matches':'mismatch'),'Opening '+(result.openingMatches?'matches':'mismatch')+' · Closing '+(result.closingMatches?'matches':'mismatch'),'Candidate matches '+result.candidates.length+' · Ambiguous '+result.ambiguous.length+' · Statement only '+result.statementOnly.length+' · Ledger only '+result.ledgerOnly.length]));
+  for(const x of result.candidates)review.append(card('Candidate match',[x.statement.reference+' ↔ '+x.ledger.id,x.statement.date+' · '+x.statement.direction+' · '+rupees(x.statement.amount)]));
+  for(const x of result.ambiguous)review.append(card('Ambiguous — manual review',[...x.statement.map(y=>y.reference+' · '+rupees(y.amount)),...x.ledger.map(y=>y.id+' · '+rupees(y.amount))]));
+  for(const [label,rows] of [['Statement only',result.statementOnly],['Ledger only',result.ledgerOnly]])for(const x of rows)review.append(card(label,[x.reference??x.id,x.date+' · '+x.direction+' · '+rupees(x.amount)]));
+ }),review);
+ for(const input of [from,to,opening,closing,statement])input.addEventListener('input',()=>{review.replaceChildren();if(input===from||input===to)out.replaceChildren();});
+ n.append(edit,button('Refresh cashbook',refresh),out,bank,button('Close cashbook',()=>n.remove()));$('panel').append(n);refresh();
 }
 function renderSettings(){
  const n=$('settings');n.replaceChildren();n.hidden=privateMode||!settingsOpen;if(n.hidden)return;
@@ -588,6 +632,7 @@ function render(){
     const part=field(box,'Passbook part','','all',[['all','All'],['principal','Principal'],['interest','Interest'],['wallet','Wallet']]);
     const from=field(box,'Passbook from','date',account.opened),to=field(box,'Passbook to','date',date);
     box.append(button('Passbook share preview',()=>{const p=passbookDraft(b,selected,account.id,from.value,to.value,part.value);box.append(draftBox('Passbook preview',p.body));}),
+     button('Passbook XLSX',()=>downloadXlsx(activityXlsx(passbook(b.viewAt(to.value),account.id,from.value,to.value,{part:part.value})),'passbook-'+account.id)),
      button('Promissory note draft',()=>box.append(draftBox('Promissory note draft',noteDraft(b,selected,account.id,date).body))));
     if(account.status==='active'){const amount=field(box,'Request amount INR','text',formatPaise(account.due??0n));box.append(button('Payment request QR',()=>{const p=paymentRequest(b,selected,account.id,date,parseRupees(amount.value));box.append(draftBox('Payment request — not received',p.body,p.qr));}));
       const own=b.businessProfile();if(own.upiId)box.append(button('Configured UPI request preview',()=>{if(!window.confirm('Use configured payee '+own.name+' ('+own.upiId+')? No payment will be initiated.'))return;const p=paymentRequest(b,selected,account.id,date,parseRupees(amount.value),{name:own.name,vpa:own.upiId});box.append(draftBox('UPI request — not received',p.body,p.qr));}));}
@@ -687,11 +732,13 @@ if(secureMode){
   if(!secureActive)return;
   const view=await shell.backupStatus();if(!secureActive)return;
   const n=$('secure-vault');n.replaceChildren();n.hidden=false;
-  const box=card('Encrypted local backup vault',['Five hours, changed content only, while unlocked. Re-enable after unlock for catch-up.','No automatic cloud upload, deletion, or permanent month-end label without closure proof.','Copies: '+view.status.counts.total,'Last checked: '+(view.status.lastChecked?new Date(view.status.lastChecked).toISOString():'Never')]);
+  const box=card('Encrypted local backup vault',['Five hours, changed content only, while unlocked. Re-enable after unlock for catch-up.','No automatic cloud upload, deletion, or permanent month-end label without closure proof.',view.weekly.due?'Weekly backup readback is due. Verify the latest downloaded archive.':'Weekly readback reminder not due or snoozed.','Last matching current-head readback: '+(view.weekly.verifiedAt?new Date(view.weekly.verifiedAt).toISOString():'Never'),'Copies: '+view.status.counts.total,'Last checked: '+(view.status.lastChecked?new Date(view.status.lastChecked).toISOString():'Never')]);
   const secret=field(box,'Separate backup recovery key','password','');secret.maxLength=64;secret.autocomplete='off';
   const getSecret=()=>{const key=secret.value;secret.value='';return key;};
   const run=fn=>action(async()=>{await fn();if(secureActive)await showVault();});
   const vbutton=(label,fn)=>{const x=el('button',label);x.type='button';x.addEventListener('click',run(fn));return x;};
+  const days=field(box,'Snooze weekly reminder','','1',[['1','1 day'],['3','3 days'],['7','7 days']]);
+  box.append(vbutton('Snooze weekly reminder',async()=>{await shell.snoozeBackupReminder(Number(days.value));status('Reminder snoozed; no backup data changed.');}));
   box.append(vbutton('Start 5-hour backup',async()=>{const result=await shell.scheduleBackup(getSecret(),criticalPin,()=>status('Backup stopped; verify head and recovery key.'));status('Backup '+result.status+'; next check '+new Date(result.next).toISOString());}),
    vbutton('Stop backup schedule',async()=>{shell.stopBackup();status('Backup schedule stopped.');}),
    vbutton('Save Manual backup',async()=>{await shell.saveBackup(getSecret(),'manual',criticalPin);status('Manual archive verified and saved locally.');}),
@@ -700,7 +747,17 @@ if(secureMode){
   for(const entry of view.entries){
    const item=card(entry.tier+' · '+entry.businessDate,[entry.tags.join(', '),new Date(entry.time).toISOString()]);
    item.append(vbutton('Download encrypted archive',async()=>{const file=await shell.downloadBackup(entry.time,criticalPin);if(!secureActive)return;
-    const url=URL.createObjectURL(file),link=el('a');link.href=url;link.download='vyaj-demo-'+entry.time+'.vyaj';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);status('Encrypted download requested. Verify the independent destination.');}));box.append(item);
+    const url=URL.createObjectURL(file),link=el('a');link.href=url;link.download='vyaj-demo-'+entry.time+'.vyaj';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);status('Encrypted download requested. Verify the independent destination.');}));
+   const review=el('div'),device=field(item,'Device readback archive','file',''),drive=field(item,'Drive readback archive (optional)','file',''),month=field(item,'Month to verify','month',entry.businessDate.slice(0,7));
+   device.accept=drive.accept='.vyaj,.vyajbkp,application/octet-stream';
+   const check=el('button','Review backup proof');check.type='button';check.addEventListener('click',action(async()=>{
+    review.replaceChildren();if(!device.files[0])throw Error('DEVICE_READBACK_REQUIRED');
+    const result=await shell.reviewBackupReadback(entry.time,getSecret(),device.files[0],drive.files[0]??null,month.value);
+    if(!secureActive||!item.isConnected)return;
+    review.append(card('Backup proof review',['Device selected bytes: match','Drive selected bytes: '+(result.driveBytesMatched?'match':'not supplied'),'Archive date '+(result.archiveDate??'Unknown'),'Exact month-end prefix '+(result.monthEnd?'yes':'no'),'Month lock '+(result.monthLocked?'confirmed':'missing'),'Pending archive/current events '+result.pending+' / '+result.currentPending,'Archive fingerprint '+result.fingerprint,'Physical destination provenance not verified. Permanent promotion and cleanup remain blocked.']));
+    device.value=drive.value='';
+    status('Readback review completed. Refresh vault to see updated weekly reminder.');
+   }));item.append(check,review);box.append(item);
   }
   n.append(box);
  }

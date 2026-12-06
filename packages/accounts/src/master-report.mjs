@@ -64,3 +64,15 @@ export function annualJournalReport(ledger,year,asOf){
  const whole=view.report(year+'-01-01',end);if(fields.some(k=>totals[k]!==whole[k]))throw Error('REPORT_YEAR_RECONCILE');
  return Object.freeze({year,to:end,rows:Object.freeze(rows),totals,notes:'Posted accrual income minus expense; not cash profit, tax profit, or future estimate. Cash net separate.'});
 }
+
+// Logical print groups with independent exact subtotals (physical page breaks may vary with long labels).
+export function masterPages(report,size=10){
+ if(!Number.isSafeInteger(size)||size<1||size>50)throw Error('REPORT_PAGE_SIZE');
+ const pages=[];
+ for(let i=0;i<report.rows.length;i+=size){
+  const rows=Object.freeze(report.rows.slice(i,i+size));
+  pages.push(Object.freeze({rows,totals:Object.freeze(Object.fromEntries(numeric.map(k=>[k,sum(rows,k)])))}));
+ }
+ if(numeric.some(k=>sum(pages.map(p=>p.totals),k)!==report.totals[k]))throw Error('REPORT_PAGE_RECONCILE');
+ return Object.freeze(pages);
+}
