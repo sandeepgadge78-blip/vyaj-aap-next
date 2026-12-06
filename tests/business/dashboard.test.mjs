@@ -1,0 +1,74 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {BusinessLedger} from '../../packages/accounts/src/business-ledger.mjs';
+import {dashboardView,widgetLayout} from '../../packages/accounts/src/dashboard.mjs';
+import {parseRate} from '../../dist/finance/core.js';
+const owner='demo',dec='2026-12-01',jan='2027-01-01';
+const base=(id,kind,date=dec)=>({owner,id,kind,date});
+const profile=(id,target,name,jobType='govt',date=dec)=>({...base(id,'profile',date),event:{owner,id,date,kind:'create',profile:{id:target,role:'customer',name,mobile:'',jobType,companyDept:'',retirementDate:'',note:'',guarantorText:'',extraGuarantorsText:''}}});
+const open=(id,loan,customer,principal=100000n,date=dec,rate='10')=>({...base(id,'open-account',date),customer,label:'loan '+loan,event:{id,date,kind:'open-loan',loan,principal,terms:{rate:parseRate(rate),period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null},medium:'cash',compoundEnabled:true}});
+const finance=(id,kind,fields,date=dec)=>({...base(id,'finance',date),event:{id,date,kind,...fields}});
+const assess=(id,loan,date=dec)=>finance(id,'assess',{loan},date);
+const collect=(id,loan,kind,fields,date=dec,effectiveMonth=null)=>finance(id,'collect',{loan,effectiveMonth,command:{id,date,kind,...fields}},date);
+const pay=(id,loan,amount,dues=[],advance=0n,date=dec)=>collect(id,loan,'payment',{amount,medium:'cash',split:{dues,principal:0n},advance},date);
+const promise=(id,account,dueDate,date=dec)=>({...base(id,'promise-create',date),promise:id,account,dueDate,note:'demo'});
+const commit=(b,...events)=>b.commit(events,b.revision);
+const seed=()=>{const b=new BusinessLedger(owner);commit(b,profile('p1','c1','किरण'),profile('p2','c2','मीरा','private'),profile('p3','c3','No account','business'),open('o1','l1','c1'),open('o2','l2','c2',200000n),assess('a1','l1'),assess('a2','l2'));return b;};
+const view=(b,filters={})=>dashboardView(b,{month:'2026-12',asOf:'2026-12-05',...filters});
+test('exact assessment buckets, wallet allocation and advance receipt not duplicated',()=>{
+ const b=seed();commit(b,pay('p','l1',7000n,[{month:'2026-12',amount:3000n}],4000n),collect('w','l1','apply',{amount:1000n,split:{dues:[{month:'2026-12',amount:1000n}],principal:0n}}));
+ const d=view(b);assert.equal(d.progress.assessed,30000n);assert.equal(d.progress.cashAllocated,3000n);assert.equal(d.progress.walletAllocated,1000n);assert.equal(d.progress.collected,4000n);assert.equal(d.progress.outstanding,26000n);assert.equal(d.progress.collectionBps,1333);
+ assert.equal(d.cash.incoming,7000n);assert.equal(d.balances.wallet,3000n);assert.equal(d.balances.loanPrincipal,300000n);assert.equal(d.balances.activeCustomers,2);assert.equal(d.balances.customers,3);
+ assert.equal(view(b,{payment:'partial'}).customers[0].id,'c1');
+ assert.equal(view(b,{payment:'pending',job:'private'}).customers[0].id,'c2');
+ assert.equal(view(b,{status:'no-account'}).customers[0].id,'c3');
+ assert.equal(view(b,{query:'Meera'}).customers[0].id,'c2');assert.equal(view(b,{query:'loan l1'}).customers[0].id,'c1');
+ assert.equal(view(b,{sort:'principal-desc'}).customers[0].id,'c2');
+ assert.deepEqual(view(b,{job:'private'}).balances,d.balances);
+});
+test('historical cutoff does not use future repayments or renamed profiles or promises',()=>{
+ const b=seed();commit(b,promise('pr','l1','2026-12-02'),pay('p','l1',1000n,[{month:'2026-12',amount:1000n}]));
+ const old=view(b,{asOf:'2026-12-03'});
+ commit(b,finance('lock','lock',{through:'2026-12'},jan),pay('pay-jan','l1',9000n,[{month:'2026-12',amount:9000n}],0n,jan),{...base('done','promise-complete',jan),promise:'pr'});
+ assert.equal(old.alerts.overdue,1n);
+ const fields=Object.fromEntries(Object.entries(b.profiles({role:'customer',query:'किरण'})[0]).filter(([k])=>!['id','role'].includes(k)));
+ commit(b,{...base('rename','profile',jan),event:{owner,id:'rename',date:jan,kind:'edit',target:'c1',fields:{...fields,name:'Updated name'}}});
+ const historic=view(b,{asOf:'2027-01-03'});assert.equal(historic.customers.find(c=>c.id==='c1').name,'किरण');assert.equal(historic.asOf,'2026-12-31');assert.equal(historic.progress.collected,1000n);assert.equal(historic.alerts.overdue,1n);
+ const current=view(b,{month:'2027-01',asOf:'2027-01-03'});assert.equal(current.alerts.overdue,0n);assert.equal(current.balances.pastDue,20000n);assert.equal(current.progress.assessed,0n);assert.equal(current.progress.collectionBps,null);
+ assert.equal(view(b,{month:'2026-11',asOf:'2026-12-05'}).balances.customers,0);
+ assert.throws(()=>view(b,{month:'2027-01'}),/DASH_FUTURE_MONTH/);
+});
+test('void removes allocated cash; compound is not receipt; settlement bucket is distinct',()=>{
+ const b=seed();commit(b,pay('p','l1',4000n,[{month:'2026-12',amount:4000n}]));
+ commit(b,finance('v','void-payment',{loan:'l1',target:'p',reason:'entry-error-no-funds-received'}));
+ assert.equal(view(b).progress.cashAllocated,0n);assert.equal(view(b).cash.actualIncoming,0n);
+ const q=b.settlement('l2',dec);
+ commit(b,{...base('s','settle-account'),event:{id:'s',date:dec,kind:'settle-posted',loan:'l2',received:q.received,walletApplied:q.walletApplied,medium:'cash'}});
+ const d=view(b);assert.equal(d.progress.settled,20000n);assert.equal(d.progress.collectionBps,6666);
+ commit(b,collect('cmp','l1','compound',{},jan,'2027-01'));
+ const c=b.collection('l1','2026-12');assert.equal(c.capitalized,10000n);assert.equal(c.cashAllocated,0n);assert.equal(c.outstanding,0n);
+ assert.equal(view(b,{month:'2026-12',asOf:jan}).progress.capitalized,0n);
+});
+test('same month compound may not count as customer collection; direct collection reconciliation persists through restore',()=>{
+ const b=new BusinessLedger(owner);commit(b,profile('p','c','Demo'),open('o','l','c'),assess('a','l'),collect('cmp','l','compound',{},jan,'2027-01'),assess('a2','l',jan));
+ const c=b.collection('l','2026-12');assert.equal(c.capitalized,10000n);assert.equal(c.cashAllocated,0n);assert.equal(c.outstanding,0n);
+ assert.deepEqual(BusinessLedger.restore(owner,b.snapshot()).collection('l','2026-12'),c);
+ const d=view(b,{month:'2027-01',asOf:jan});assert.equal(d.progress.assessed,11000n);assert.equal(d.progress.outstanding,11000n);
+});
+test('zero assessment is distinct from missing; promise alert and filters validate; layout is bounded',()=>{
+ const b=new BusinessLedger(owner);commit(b,profile('p','c','Demo'),open('o','l','c',100000n,dec,'0'),open('o2','l2','c'),assess('a','l'),promise('pr1','l','2026-12-04'),promise('pr2','l','2026-12-05'),promise('pr3','l2','2026-12-06'));
+ const d=view(b);assert.equal(d.progress.assessedAccounts,1);assert.equal(d.progress.unassessedAccounts,1);assert.equal(d.progress.collectionBps,null);assert.deepEqual(d.customers[0].signals,['overdue','today','tomorrow','unassessed']);
+ assert.equal(view(b,{payment:'zero-interest'}).matchedCustomers,1);assert.equal(view(b,{payment:'unassessed',alert:'tomorrow'}).matchedCustomers,1);
+ for(const f of [{job:'bad'},{sort:'bad'},{type:'bad'},{payment:'bad'},{asOf:'2026-02-30'}])assert.throws(()=>view(b,f));
+ const w=widgetLayout();assert.equal(w.length,5);assert.throws(()=>widgetLayout([...w.slice(0,4),w[0]]),/DASH_WIDGETS/);assert.equal(widgetLayout(w.map(x=>({...x,visible:false}))).every(x=>!x.visible),true);
+});
+test('revision scoped read model reuses financial projections, invalidates on append, reset and branch replacement',async()=>{
+ const {clearDashboardReadModel}=await import('../../packages/accounts/src/dashboard.mjs');
+ const b=seed();const first=view(b),filtered=view(b,{query:'Meera'});
+ assert.strictEqual(first.balances,filtered.balances);assert.strictEqual(first.cash,filtered.cash);assert.equal(filtered.customers.length,1);
+ const duplicate=b.commit([assess('a1','l1')],b.revision);assert.equal(duplicate.posted,0);assert.strictEqual(view(b).balances,first.balances);
+ commit(b,pay('next','l1',1000n,[{month:'2026-12',amount:1000n}]));const next=view(b);
+ assert.notStrictEqual(next.balances,first.balances);assert.equal(next.balances.due,first.balances.due-1000n);
+ const restored=BusinessLedger.restore(owner,b.snapshot());assert.deepEqual(view(restored),next);assert.notStrictEqual(view(restored).balances,next.balances);
+ clearDashboardReadModel(b);assert.notStrictEqual(view(b).balances,next.balances);assert.deepEqual(view(b),next);
+});

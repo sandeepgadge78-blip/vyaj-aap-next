@@ -1,5 +1,6 @@
 """स्थानिक Chromium मध्ये प्रत्यक्ष Browser history चाचण्या; बाह्य सेवा नाहीत."""
 import pathlib
+import os
 import unittest
 import base64
 from playwright.sync_api import sync_playwright, expect
@@ -22,7 +23,7 @@ class BrowserTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
+        cls.browser = cls.pw.chromium.launch(executable_path=os.environ.get('VYAJ_TEST_CHROMIUM', '/usr/bin/chromium'), args=['--no-sandbox'])
 
     @classmethod
     def tearDownClass(cls):

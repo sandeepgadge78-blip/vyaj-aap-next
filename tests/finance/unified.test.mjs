@@ -36,3 +36,74 @@ test('combined balance overflow rejects whole batch',()=>{const l=new UnifiedLed
 test('bounded batch and replay workload, 128 payment requests and retries',()=>{const l=book();for(let b=0;b<2;b++){const events=Array.from({length:64},(_,i)=>pay('p'+(b*64+i),1n,0n,[due(1n)]));assert.equal(commit(l,...events).posted,64);assert.equal(l.commit(events,0n).duplicates,64);}assert.equal(l.loan('a','2026-12').due,p('6500')-128n);assert.equal(l.reconcile().ok,true);assert.throws(()=>l.commit(new Array(65).fill(open()),l.revision),/BATCH_LIMIT/);});
 test('future rate change preserves assessed month and derives new accrual',()=>{const l=book();commit(l,{id:'rate',date:later,kind:'terms',loan:'a',effectiveMonth:'2027-01',terms:t('5')});assert.equal(l.loan('a','2026-12').month.interest,p('6500'));commit(l,assess('jan','a','2027-01-01'));assert.equal(l.loan('a','2027-01').due,p('9750'));assert.equal(l.reconcile().ok,true);});
 test('reject unknown event fields, nested fields and invalid duplicate revision',()=>{const l=book();assert.throws(()=>commit(l,{...ud('u','open',100n),secret:'not-for-log'}),/EVENT_FIELDS/);const x=pay('p',1n,0n,[due(1n)]);x.command.split.dues[0].extra='unknown';assert.throws(()=>commit(l,x),/EVENT_FIELDS/);assert.throws(()=>l.commit([open()],0),/REVISION/);assert.equal(l.revision,2n);});
+const conversion=(id='conv',amount=75000n,source='u',loan='b',date=later)=>({id,date,kind:'convert-udhaari',source,loan,amount,terms:t(),compoundEnabled:false});
+test('full udhaari conversion creates exact noncash principal once, and supports later collection',()=>{
+ const l=new UnifiedLedger(true);commit(l,ud('u','open',100000n),ud('r','repay',25000n));
+ const before=l.report(day,later),event=conversion();commit(l,event);
+ assert.equal(l.udhaari('u').outstanding,0n);assert.equal(l.udhaari('u').converted,75000n);
+ assert.equal(l.loan('b','2026-12').actualPrincipal,75000n);
+ assert.equal(l.loan('b','2026-12').month.interest,7500n);
+ assert.equal(l.report(day,later).netLiquid,before.netLiquid);
+ assert.deepEqual(l.entries().at(-1).postings,[{account:'L:b:principal',debit:75000n,credit:0n},{account:'ud:u',debit:0n,credit:75000n}]);
+ assert.equal(l.commit([event],0n).duplicates,1);
+ commit(l,assess('interest','b',later),collect('payment','payment',{amount:7500n,medium:'bank',split:{dues:[due(7500n)],principal:0n},advance:0n},null,'b',later));
+ assert.equal(l.loan('b','2026-12').due,0n);assert.equal(l.reconcile().ok,true);
+ assert.throws(()=>UnifiedLedger.restore(l.snapshot()),/CONVERSION_REQUIRES_LINKED_LEDGER/);
+ const r=UnifiedLedger.restore(l.snapshot(),true);assert.deepEqual(r.report(day,later),l.report(day,later));assert.deepEqual(r.loan('b','2026-12'),l.loan('b','2026-12'));
+});
+test('conversion rejects partial, zero, collisions, same account, stale, invalid source, forged opening and locked period atomically',()=>{
+ const l=new UnifiedLedger(true);commit(l,open(),assess(),ud('u','open',75000n),ud('other','open',1n,'other'));const before=l.snapshot();
+ for(const e of [conversion('c',74999n),conversion('c',0n),conversion('c',75000n,'u','a'),conversion('c',75000n,'u','other'),conversion('c',75000n,'u','u'),conversion('c',75000n,'missing'),collect('f','conversion-open',{amount:1n})])assert.throws(()=>commit(l,e));
+ assert.throws(()=>l.commit([conversion()],0n),/VERSION_CONFLICT/);assert.deepEqual(l.snapshot(),before);
+ commit(l,{id:'lock2',date:'2027-01-01',kind:'lock',through:'2026-12'});
+ assert.throws(()=>commit(l,conversion()),/DATE_ORDER|MONTH_LOCKED/);assert.equal(l.udhaari('u').outstanding,75000n);
+ commit(l,conversion('new',75000n,'u','b','2027-01-01'));assert.throws(()=>commit(l,ud('again','topup',1n,'u','2027-01-01')),/ACCOUNT_CONVERTED/);
+});
+
+test('raw financial stream cannot bypass linked-account conversion opt-in',()=>{
+ const l=new UnifiedLedger();commit(l,ud('u','open',75000n));const before=l.snapshot();
+ assert.throws(()=>commit(l,conversion()),/CONVERSION_REQUIRES_LINKED_LEDGER/);assert.deepEqual(l.snapshot(),before);
+});
+test('raw streams and forged collect cannot accept linked settlement or receipt void',()=>{
+ const l=new UnifiedLedger(),linked=new UnifiedLedger(true);
+ for(const b of [l,linked])commit(b,open(),assess(),pay('p',100n,0n,[due(100n)]));
+ const voided={id:'v',date:later,kind:'void-payment',loan:'a',target:'p',reason:'entry-error-no-funds-received'};
+ const settled={id:'s',date:later,kind:'settle-posted',loan:'a',received:p('71500')-100n,walletApplied:0n,medium:'cash'};
+ assert.throws(()=>commit(l,voided),/LINKED_LEDGER_REQUIRED/);assert.throws(()=>commit(l,settled),/LINKED_LEDGER_REQUIRED/);
+ assert.throws(()=>commit(linked,collect('f','void-payment',{target:'p'})),/EVENT_KIND/);
+ assert.throws(()=>commit(linked,collect('f','settle-posted',{received:1n,walletApplied:0n,medium:'cash'})),/EVENT_KIND/);
+ commit(linked,voided);assert.equal(linked.loan('a','2026-12').due,p('6500'));
+ assert.throws(()=>UnifiedLedger.restore(linked.snapshot()),/LINKED_LEDGER_REQUIRED/);
+ assert.equal(UnifiedLedger.restore(linked.snapshot(),true).reconcile().ok,true);
+});
+test('settlement and void preserve locked historical journal; missing assessments cannot be skipped',()=>{
+ const l=new UnifiedLedger(true);commit(l,open(),assess());
+ commit(l,{id:'lock',date:'2027-01-01',kind:'lock',through:'2026-12'});
+ const historic=l.report(day,'2026-12-31');
+ commit(l,assess('jan','a','2027-01-01'),collect('jpay','payment',{amount:100n,medium:'cash',split:{dues:[due(100n)],principal:0n},advance:0n},null,'a','2027-01-01'));
+ commit(l,{id:'v',date:'2027-01-01',kind:'void-payment',loan:'a',target:'jpay',reason:'entry-error-no-funds-received'});
+ assert.deepEqual(l.report(day,'2026-12-31'),historic);
+ assert.equal(l.settlement('a','2027-02-01').reason,'UNASSESSED_MONTHS');
+ const q=l.settlement('a','2027-01-01');assert.equal(q.canSettle,true);
+ commit(l,{id:'s',date:'2027-01-01',kind:'settle-posted',loan:'a',received:q.received,walletApplied:q.walletApplied,medium:'cash'});
+ assert.equal(l.loan('a','2027-01').actualPrincipal,0n);assert.deepEqual(l.report(day,'2026-12-31'),historic);
+});
+
+test('detached replay builder preserves canonical log, journal, financial reconciliation and duplicate rules',()=>{
+ const original=book(),replay=UnifiedLedger.replayBuilder();
+ const commands=[open(),assess(),pay('part',p('3000'),0n,[due(p('3000'))]),ud('u-open','open',p('1000'))];
+ for(const e of commands)replay.commit([e],replay.revision);
+ commit(original,...commands.slice(2));
+ assert.equal(replay.commit([commands[0]],replay.revision).duplicates,1);
+ const result=replay.finish();
+ assert.deepEqual(result.snapshot(),original.snapshot());assert.deepEqual(result.entries(),original.entries());assert.deepEqual(result.report(day,later),original.report(day,later));
+ assert.deepEqual(result.reconcile(),original.reconcile());assert.throws(()=>replay.finish(),/REPLAY_BUILDER_CLOSED/);
+});
+test('detached replay builder cannot publish partial state after an invalid or conflicting append',()=>{
+ const replay=UnifiedLedger.replayBuilder();replay.commit([open(),assess()],0n);
+ assert.throws(()=>replay.commit([pay('valid',100n,0n,[due(100n)]),assess('bad','unknown',later)],2n),/LOAN_UNKNOWN/);
+ assert.throws(()=>replay.finish(),/REPLAY_BUILDER_CLOSED/);
+ assert.throws(()=>replay.commit([assess()],2n),/REPLAY_BUILDER_CLOSED/);
+ const stale=UnifiedLedger.replayBuilder();assert.throws(()=>stale.commit([open()],1n),/VERSION_CONFLICT/);
+ assert.throws(()=>stale.finish(),/REPLAY_BUILDER_CLOSED/);
+});

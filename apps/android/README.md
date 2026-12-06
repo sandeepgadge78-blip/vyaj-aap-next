@@ -1,4 +1,6 @@
-# Module boundary
-Native biometric, lifecycle, notifications, device storage adapters; no secrets.
+# Android offline synthetic test container (source candidate)
+Native Activity + AndroidX WebViewAssetLoader; only bundled local HTTPS assets; no internet/storage/biometric/contacts permission, no JavaScript native bridge, FLAG_SECURE, no Android backup, conceal/destroy WebView on pause and reload locked synthetic screen. Never clears local DB. Native WebView file import/download, physical screenshots/recents, Android biometrics, Keystore, notifications and Drive are **not verified/implemented as native integrations**. Use browser candidate for file tests; do not put real data in this APK. Trusted pin/key is still the existing tab-local synthetic gate, not native key custody.
 
-Implementation not started. See docs/ARCHITECTURE.md and AGENTS.md. This directory establishes ownership only; it is not a working feature.
+Build on an Android SDK machine: Node dependencies from repo lock; `sh scripts/build-business-demo.sh` (PATH includes node_modules/.bin) then `node scripts/verify-built-graph.mjs`; Android Studio or Gradle 8.9/JDK 17 + SDK 35, from this directory run `gradle :app:assembleDebug :app:lintDebug`. Build tools, dependency downloads/checks and USB device install require owner-controlled environment; no wrapper binary is supplied. This workspace has no JDK compiler/SDK/Gradle/ADB, so source only; APK/lint/device tests NOT RUN. Do not sign a release or distribute.
+
+Official reference: https://developer.android.com/privacy-and-security/risks/webview-unsafe-file-inclusion and https://developer.android.com/build/releases/agp-8-7-0-release-notes.

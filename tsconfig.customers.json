@@ -1,0 +1,1 @@
+{"compilerOptions":{"target":"ES2022","module":"ES2022","moduleResolution":"Bundler","strict":true,"noUncheckedIndexedAccess":true,"exactOptionalPropertyTypes":true,"noEmitOnError":true,"rootDir":"packages/customers/src","outDir":"dist/customers"},"include":["packages/customers/src/**/*.ts"]}

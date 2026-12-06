@@ -25,15 +25,17 @@ function sameHead(a,b){return a.revision===b.revision&&a.anchor===b.anchor;}
 function checkpointHead(checked){return {revision:checked.row.revision,anchor:checked.anchor};}
 
 export class IndexedDbRecoveryJournal {
-  #port;#owner;#stream;
-  constructor(port,owner,stream){
+  #port;#owner;#stream;#restore;
+  constructor(port,owner,stream,restore){
     this.#port=port;this.#owner=recoveryId(owner);this.#stream=recoveryId(stream);
+    if(restore!==undefined&&typeof restore!=='function')throw new Error('RECOVERY_RESTORE');
+    this.#restore=restore;
   }
   #read(){return this.#port.readJournal(this.#owner,this.#stream);}
   async isEnrolled(){return (await this.#read())!==undefined;}
 
   async enroll(empty,key,beforeWrite){
-    const checked=await checkedCheckpoint(empty,this.#owner,this.#stream,key);
+    const checked=await checkedCheckpoint(empty,this.#owner,this.#stream,key,undefined,this.#restore);
     if(checked.row.revision!==0)throw new Error('INITIAL_REVISION');
     const head=checkpointHead(checked);
     await this.#port.updateJournal(checked.row,entry=>{
@@ -45,7 +47,7 @@ export class IndexedDbRecoveryJournal {
 
   async enrollLegacy(row,key,trustedAnchor,beforeWrite){
     if(!validAnchor(trustedAnchor))throw new Error('ANCHOR_REQUIRED');
-    const checked=await checkedCheckpoint(row,this.#owner,this.#stream,key,trustedAnchor);
+    const checked=await checkedCheckpoint(row,this.#owner,this.#stream,key,trustedAnchor,this.#restore);
     const head=checkpointHead(checked);
     await this.#port.updateJournal(checked.row,entry=>{
       if(entry===LEGACY_CHECKPOINT)return {version:1,head,pending:null};
@@ -60,7 +62,7 @@ export class IndexedDbRecoveryJournal {
     const old=copyCheckpoint(previous),nextRow=copyCheckpoint(next);
     const initial=recoveryRecord(await this.#read());
     if(initial.pending)throw new Error('RECOVERY_PENDING');
-    const candidate=await checkedAppend(initial.head,old,nextRow,this.#owner,this.#stream,key);
+    const candidate=await checkedAppend(initial.head,old,nextRow,this.#owner,this.#stream,key,this.#restore);
     await this.#port.updateJournal(old,entry=>{
       const current=recoveryRecord(entry);
       if(current.pending||!sameHead(current.head,initial.head))throw new Error('JOURNAL_CONFLICT');
@@ -72,11 +74,11 @@ export class IndexedDbRecoveryJournal {
   async inspect(observed,key){
     const entry=await this.#read();
     if(entry===LEGACY_CHECKPOINT){
-      await checkedCheckpoint(observed,this.#owner,this.#stream,key);
+      await checkedCheckpoint(observed,this.#owner,this.#stream,key,undefined,this.#restore);
       return {status:'legacy',head:null,pending:null,candidate:null};
     }
     const current=recoveryRecord(entry);
-    const status=await classifyRecovery(current,observed,this.#owner,this.#stream,key);
+    const status=await classifyRecovery(current,observed,this.#owner,this.#stream,key,this.#restore);
     const {head,pending}=current;
     return {status,head,pending:pending&&checkpointHead(pending),
       candidate:status==='awaiting-write'?copyCheckpoint(pending.row):null};
@@ -85,7 +87,7 @@ export class IndexedDbRecoveryJournal {
   async confirm(observed,key,beforeWrite){
     const row=copyCheckpoint(observed);
     const current=recoveryRecord(await this.#read());
-    const status=await classifyRecovery(current,row,this.#owner,this.#stream,key);
+    const status=await classifyRecovery(current,row,this.#owner,this.#stream,key,this.#restore);
     if(status!=='candidate-observed')throw new Error('CANDIDATE_NOT_OBSERVED');
     const head=checkpointHead(current.pending);
     await this.#port.updateJournal(row,entry=>{

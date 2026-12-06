@@ -1,0 +1,29 @@
+name: Verify synthetic candidate (manual only)
+# No push, pull_request, schedule, deployment or secrets. Owner explicitly dispatches
+# only after confirming available runner quota; default-branch availability is required.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Locked dependency install and vulnerability gate
+        run: |
+          npm ci --ignore-scripts --no-fund
+          npm audit --audit-level=high
+      - name: Browser and Python test tools
+        run: |
+          npx --no-install playwright-core install --with-deps chromium
+          python3 -m venv .test-venv
+          .test-venv/bin/pip install playwright==1.62.0
+          echo "$PWD/.test-venv/bin" >> "$GITHUB_PATH"
+          echo "VYAJ_TEST_CHROMIUM=$(node -p "require('playwright-core').chromium.executablePath()")" >> "$GITHUB_ENV"
+      - name: Full synthetic release verification, loopback emulator only
+        run: sh scripts/verify-with-emulator.sh

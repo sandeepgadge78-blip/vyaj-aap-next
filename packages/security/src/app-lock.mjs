@@ -1,5 +1,5 @@
 import {OwnerSessionGate} from './owner-session.mjs';
-const ACTIONS=new Set(['settlement','reversal','restore','import','month-close','key-rotation','export','delete']);
+const ACTIONS=new Set(['settlement','reversal','restore','import','month-close','key-rotation','business-settings','export','delete']);
 function ownerId(v){if(typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v))throw new RangeError('OWNER');return v;}
 function pinFormat(v){if(typeof v!=='string'||!/^\d{6}$/.test(v))throw new RangeError('PIN_FORMAT');return v;}
 function actionCheck(action,digest){if(!ACTIONS.has(action)||typeof digest!=='string'||!/^[a-f0-9]{64}$/.test(digest))throw new RangeError('CRITICAL_ACTION');}
