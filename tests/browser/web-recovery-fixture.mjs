@@ -24,7 +24,30 @@ export async function openFixture({name,bytes,owner='demo',stream='ledger',basic
   if(!basic)await gate.authenticate();
   const session=basic?gate.unlock(owner):await gate.unlock('123456');
   const {service,backup,close}=await openWebFinancialService({name,key,owner,stream,gate,session});
-  let exportPlan,restorePlan;
+  let exportPlan,restorePlan,drivePlan;
+  const driveDestination=Object.freeze({accountId:"demo-account",rootId:"demo-root",folderId:"demo-folder"});
+  let driveSends=0,driveReservations=0;
+  function driveTransport(candidate="demo-file",mode="ok",destination=driveDestination){
+    return {destination, reserveId:async()=>{driveReservations++;return candidate;},
+      publish:async({file,fingerprint,fileId},guard)=>{
+        guard();driveSends++;
+        const bytes=new Uint8Array(await file.arrayBuffer());
+        if(new TextDecoder().decode(bytes.slice(0,8))!=="VYAJBKP1")throw new Error("NOT_ENCRYPTED");
+        if(mode==="lost")throw new Error("DRIVE_NETWORK_RECHECK");
+        if(mode==="receipt-fail"){
+          const original=IDBObjectStore.prototype.put;
+          IDBObjectStore.prototype.put=function(...args){
+            const request=original.apply(this,args);
+            if(this.name==="clocks"){
+              IDBObjectStore.prototype.put=original;
+              request.onsuccess=()=>this.transaction.abort();
+            }
+            return request;
+          };
+        }
+        return {status:"verified",fileId,fingerprint,bytes:mode==="bad"?file.size+1:file.size,sent:driveSends};
+      }};
+  }
   const authorize=(action,digest,pin)=>gate.authorizeCritical(session,action,digest,pin);
   return {
     newSecret:createBackupRecoveryKey,
@@ -39,6 +62,29 @@ export async function openFixture({name,bytes,owner='demo',stream='ledger',basic
       const entry=await backup.vault.prepareDownload(time);
       const file=entry.download(await authorize('export',entry.digest,'123456'));
       return (await backup.previewRestore(file,secret)).summary;
+    },
+    async driveCopy(time,secret,authorized=true){
+      const plan=await backup.vault.prepareDriveUpload(time,secret,driveTransport());
+      return plan.upload(authorized?await authorize('export',plan.digest,'123456'):{});
+    },
+    async prepareDrive(time,secret,candidate,mode='ok',explicitId,destination){
+      drivePlan=await backup.vault.prepareDriveUpload(time,secret,driveTransport(candidate,mode,destination),explicitId);
+      return {fileId:drivePlan.fileId,digest:drivePlan.digest,receipt:drivePlan.receipt,reservations:driveReservations};
+    },
+    async uploadDrive(authorized=true){
+      return drivePlan.upload(authorized?await authorize('export',drivePlan.digest,'123456'):{});
+    },
+    driveStatus:(time,destination)=>backup.vault.driveUploadStatus(time,{destination:destination??driveDestination}),
+    driveSends:()=>driveSends,
+    async corruptDriveIntent(time){
+      const status=await backup.vault.driveUploadStatus(time,{destination:driveDestination});
+      const db=await openDb('vyaj-backups:'+name,1);
+      try{
+        const tx=db.transaction('clocks','readwrite');
+        tx.objectStore('clocks').put({...status,bytes:-1},[owner,stream,'drive-upload',driveDestination.accountId,
+          driveDestination.rootId,driveDestination.folderId,status.fingerprint]);
+        await done(tx);
+      }finally{db.close();}
     },
     vaultStatus:()=>backup.vault.status(),
     listEntries:opts=>backup.vault.listEntries(opts),

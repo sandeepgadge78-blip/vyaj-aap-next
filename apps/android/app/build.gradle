@@ -1,0 +1,30 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.vyaj.infinity.demo'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.vyaj.infinity.demo'
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '0.1-demo'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // Only a separately prepared and verified local web demo is packaged.
+    sourceSets { main { assets.srcDirs = [layout.buildDirectory.dir('generated/demo-assets')] } }
+}
+dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+def verifiedWeb = rootProject.file('../../dist/business-demo')
+tasks.register('copyVerifiedDemo', Sync) {
+    doFirst {
+        if (!new File(verifiedWeb, 'index.html').isFile() || !new File(verifiedWeb, 'sw.js').isFile()) {
+            throw new GradleException('Build and verify the synthetic web demo from repository root first.')
+        }
+    }
+    from verifiedWeb
+    into layout.buildDirectory.dir('generated/demo-assets')
+}
+tasks.named('preBuild').configure { dependsOn 'copyVerifiedDemo' }

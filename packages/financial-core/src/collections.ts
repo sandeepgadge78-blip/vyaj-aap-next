@@ -6,10 +6,12 @@ type Allocation = Readonly<{month:string; amount:bigint}>;
 type Split = Readonly<{dues:readonly Allocation[]; principal:bigint}>;
 export type Command = Readonly<{id:string; date:string} & (
   {kind:'disburse'|'refund'; amount:bigint; medium:Medium} |
-  {kind:'accrue'; amount:bigint} |
+  {kind:'accrue'|'conversion-open'; amount:bigint} |
   {kind:'payment'; amount:bigint; medium:Medium; split:Split; advance:bigint} |
   {kind:'apply'; amount:bigint; split:Split} |
-  {kind:'compound'}
+  {kind:'compound'} |
+  {kind:'void-payment'; target:string} |
+  {kind:'settle-posted'; received:bigint; walletApplied:bigint; medium:Medium|'none'}
 )>;
 function nonnegative(n:bigint):bigint { if(money(n)<0n) throw new RangeError('NEGATIVE'); return n; }
 function positive(n:bigint):bigint { if(nonnegative(n)===0n) throw new RangeError('ZERO'); return n; }
@@ -28,10 +30,18 @@ function checked(c:Command):Command {
   calendarDay(date);
   switch(kind){
     case 'disburse': case 'refund': return Object.freeze({id,date,kind,amount:positive(c.amount),medium:medium(c.medium)});
-    case 'accrue': return Object.freeze({id,date,kind,amount:positive(c.amount)});
+    case 'conversion-open': case 'accrue': return Object.freeze({id,date,kind,amount:positive(c.amount)});
     case 'payment': return Object.freeze({id,date,kind,amount:positive(c.amount),medium:medium(c.medium),split:normalizeSplit(c.split),advance:nonnegative(c.advance)});
     case 'apply': return Object.freeze({id,date,kind,amount:positive(c.amount),split:normalizeSplit(c.split)});
     case 'compound': return Object.freeze({id,date,kind});
+    case 'void-payment':
+      if(typeof c.target!=='string'||!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/.test(c.target))throw new RangeError('TARGET');
+      return Object.freeze({id,date,kind,target:c.target});
+    case 'settle-posted':
+      nonnegative(c.received);nonnegative(c.walletApplied);
+      if(c.received===0n?c.medium!=='none':c.medium==='none')throw new RangeError('SETTLEMENT_MEDIUM');
+      if(c.medium!=='none')medium(c.medium);
+      return Object.freeze({id,date,kind,received:c.received,walletApplied:c.walletApplied,medium:c.medium});
     default: throw new RangeError('KIND');
   }
 }
@@ -55,6 +65,31 @@ export class CollectionLedger {
   get netBank():bigint{return this.#journal.balance('bank');}
   get due():bigint{return this.#journal.balance('interest');}
   dueFor(m:string):bigint{return this.#dues.get(month(m))??0n;}
+  dues(){return Object.freeze([...this.#dues].filter(([,amount])=>amount>0n).map(([month,amount])=>Object.freeze({month,amount})).sort((a,b)=>a.month.localeCompare(b.month)));}
+  // निवडलेल्या assessment महिन्याची स्वतंत्र reconciliation; cash receipt आणि wallet allocation वेगळे.
+  monthCollection(ym:string){
+    month(ym);let assessed=0n,cashAllocated=0n,walletAllocated=0n,capitalized=0n,settled=0n,outstanding=0n;
+    const payments=new Map<string,bigint>();
+    for(const c of this.#commands.values()){
+      if(c.kind==='accrue'&&c.date.slice(0,7)===ym){assessed=c.amount;outstanding=c.amount;}
+      if(c.kind==='payment'||c.kind==='apply'){
+        const allocated=c.split.dues.find(a=>a.month===ym)?.amount??0n;
+        if(c.kind==='payment'){cashAllocated=money(cashAllocated+allocated);payments.set(c.id,allocated);}
+        else walletAllocated=money(walletAllocated+allocated);
+        outstanding=money(outstanding-allocated);
+      }
+      if(c.kind==='void-payment'){
+        const allocated=payments.get(c.target)??0n;
+        cashAllocated=money(cashAllocated-allocated);outstanding=money(outstanding+allocated);
+      }
+      if(c.kind==='compound'&&ym<c.date.slice(0,7)){capitalized=money(capitalized+outstanding);outstanding=0n;}
+      // Settlement एकत्रित posting: महिनानिहाय cash vs wallet allocation मंजूर नाही.
+      // त्याला स्वतंत्र settled bucket मध्ये ठेवण्यासाठी खालील accumulator वापरा.
+      if(c.kind==='settle-posted'){settled=money(settled+outstanding);outstanding=0n;}
+    }
+    if(outstanding!==this.dueFor(ym)||assessed!==money(cashAllocated+walletAllocated+capitalized+settled+outstanding))throw new Error('COLLECTION_RECONCILIATION');
+    return Object.freeze({assessed,cashAllocated,walletAllocated,capitalized,settled,outstanding});
+  }
   entries(){return this.#journal.entries();}
   commands():readonly Command[]{return Object.freeze([...this.#commands.values()]);}
   lockThrough(m:string,expected:bigint):void{
@@ -79,11 +114,34 @@ export class CollectionLedger {
       post('interest',0n,total);post('principal',0n,s.principal);return money(total+s.principal);
     };
     switch(c.kind){
+      // फक्त नवीन कर्जात noncash opening; बाहेरील integrated command म्हणून निषिद्ध.
+      case 'conversion-open':if(this.#revision!==0n)throw new Error('CONVERSION_OPEN_STATE');post('principal',c.amount,0n);post('conversion-source',0n,c.amount);break;
       case 'disburse':post('principal',c.amount,0n);post(fund(c.medium),0n,c.amount);break;
       case 'accrue':if(next.has(ym))throw new Error('ACCRUAL_EXISTS');next.set(ym,c.amount);post('interest',c.amount,0n);post('income',0n,c.amount);break;
       case 'payment':if(money(allocate(c.split)+c.advance)!==c.amount)throw new Error('ALLOCATION_MISMATCH');post(fund(c.medium),c.amount,0n);post('wallet',0n,c.advance);break;
       case 'apply':if(c.amount>this.wallet)throw new Error('WALLET_EXCESS');if(allocate(c.split)!==c.amount)throw new Error('ALLOCATION_MISMATCH');post('wallet',c.amount,0n);break;
       case 'refund':if(c.amount>this.wallet)throw new Error('WALLET_EXCESS');post('wallet',c.amount,0n);post(fund(c.medium),0n,c.amount);break;
+      // चुकीची receipt (प्रत्यक्ष पैसे आलेले नाहीत): मूळ posting जशीच्या तशी उलट करा.
+      case 'void-payment':{
+        const original=this.#commands.get(c.target),last=[...this.#commands.values()].at(-1);
+        if(original?.kind!=='payment'||last?.id!==c.target||original.date!==c.date)throw new Error('VOID_DEPENDENCY');
+        if(this.wallet<original.advance)throw new Error('VOID_WALLET');
+        for(const a of original.split.dues)next.set(a.month,money((next.get(a.month)??0n)+a.amount));
+        const entry=this.#journal.entries().at(-1)!;
+        if(entry.id!==c.target)throw new Error('VOID_JOURNAL');
+        for(const p of entry.postings)post(p.account,p.credit,p.debit);
+        break;
+      }
+      // फक्त आधीच ledger मध्ये नोंदलेली बाकी; कोणतीही waiver किंवा नवीन व्याज नाही.
+      case 'settle-posted':{
+        const gross=money(this.principal+this.due);
+        if(gross<=0n||this.wallet>gross||c.walletApplied!==this.wallet||money(c.received+c.walletApplied)!==gross)throw new Error('SETTLEMENT_BALANCE');
+        for(const [m] of next)next.set(m,0n);
+        post('principal',0n,this.principal);post('interest',0n,this.due);
+        post('wallet',c.walletApplied,0n);
+        if(c.medium!=='none')post(fund(c.medium),c.received,0n);
+        break;
+      }
       case 'compound':{
         if(!this.#enabled)throw new Error('COMPOUND_DISABLED');if(this.#compounds.has(ym))throw new Error('COMPOUND_EXISTS');
         let total=0n;for(const [m,d] of next)if(m<ym){total=money(total+d);next.set(m,0n);}

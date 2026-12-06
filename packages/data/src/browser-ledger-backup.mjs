@@ -66,8 +66,8 @@ export function createBrowserLedgerBackup({name,port,owner,stream,key,gate,sessi
     return sealArchive(payload,secret);
   },verify:async(file,secret)=>{
     const {payload,fingerprint}=await openArchive(file,secret,owner,stream);
-    const {summary}=validate(payload,owner,stream);
-    return {summary,fingerprint};
+    const {summary,log}=validate(payload,owner,stream);
+    return {summary,fingerprint,log};
   }});
   return Object.freeze({
     vault,

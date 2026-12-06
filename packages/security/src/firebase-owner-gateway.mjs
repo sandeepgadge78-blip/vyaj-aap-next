@@ -4,12 +4,13 @@ function ownerId(v){if(typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 // Firebase SDK injection: client-side policy, server-side token verification नाही.
 export class FirebaseOwnerGateway{
   #auth;#sdk;#owner;#clock;#seen=0;#lock;#unsubscribe;#observed=false;#epoch=0;#lease=null;#disposed=false;#busy=false;#signedOut=false;#intent=0;
-  constructor({auth,sdk,owner,verifyPin,clock=()=>Date.now(),idleClock=()=>performance.now()}){
+  constructor({auth,sdk,owner,verifyPin,onIdentityChange=()=>{},clock=()=>Date.now(),idleClock=()=>performance.now()}){
+    if(typeof onIdentityChange!=='function')throw new TypeError('IDENTITY_OBSERVER');
     if(auth?.app?.options?.projectId!==PROJECT)throw new Error('DEMO_PROJECT_REQUIRED');
     if(!sdk||!['onIdTokenChanged','getIdTokenResult','signInWithEmailAndPassword','signInWithPopup','GoogleAuthProvider','signOut'].every(k=>typeof sdk[k]==='function'))throw new TypeError('SDK_ADAPTER');
     this.#auth=auth;this.#sdk=sdk;this.#owner=ownerId(owner);this.#clock=clock;
     this.#lock=new AppLockController({owner,verifyPin,clock:idleClock,verifyOwner:()=>this.#verify()});
-    this.#unsubscribe=sdk.onIdTokenChanged(auth,()=>{if(!this.#disposed){this.#observed=true;this.#invalidate();}},()=>{if(!this.#disposed){this.#observed=false;this.#invalidate();}});
+    this.#unsubscribe=sdk.onIdTokenChanged(auth,()=>{if(!this.#disposed){this.#observed=true;this.#invalidate();onIdentityChange();}},()=>{if(!this.#disposed){this.#observed=false;this.#invalidate();onIdentityChange();}});
     if(typeof this.#unsubscribe!=='function'){this.#invalidate();throw new TypeError('SDK_OBSERVER');}
   }
   #invalidate(){this.#epoch++;this.#lease=null;this.#lock.signOut();}

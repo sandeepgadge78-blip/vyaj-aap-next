@@ -1,6 +1,8 @@
+import {prepareDemoDriveUpload} from './drive-demo-upload.mjs';
 const interval=5*60*60*1000;
 const encoder=new TextEncoder();
 const businessDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'});
+const isDriveId=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(s);
 const isHash=s=>typeof s==='string'&&s.length===64&&/^[0-9a-f]+$/.test(s);
 const isMonth=s=>typeof s==='string'&&/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 const isDate=s=>typeof s==='string'&&/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s);
@@ -10,6 +12,15 @@ const PROTECTED_TIERS=new Set(['monthly-permanent','emergency','manual']);
 function istParts(ms){
   const date=businessDay.format(new Date(ms));
   return {date,month:date.slice(0,7),day:Number(date.slice(8,10))};
+}
+// फक्त खऱ्या calendar month-end दिवशी बनवलेली authenticated प्रत अंतिम मानावी.
+function monthEnd(month){
+  const [year,m]=month.split('-').map(Number);
+  const next=new Date(0);next.setUTCFullYear(year,m,0);
+  return month+'-'+String(next.getUTCDate()).padStart(2,'0');
+}
+function requireMonthEnd(verified,month){
+  if(verified.summary.createdBusinessDate!==monthEnd(month))throw new Error('VAULT_MONTH_END_REQUIRED');
 }
 function hex(buffer){return Array.from(new Uint8Array(buffer),b=>b.toString(16).padStart(2,'0')).join('');}
 async function digest(data){return hex(await crypto.subtle.digest('SHA-256',data));}
@@ -111,28 +122,66 @@ function reserveSlot(store,partition,now,fail,onSlot){
     }catch(error){fail(error);}
   };
 }
-function pruneMonthInTx(copiesStore,partition,targetMonth,clock,retention,fail,onDone){
+// Drive intent हा त्याच database मधील स्वतंत्र key namespace आहे; जुना schema बदलत नाही.
+function driveKey(partition,transport,fingerprint){
+  const {accountId,rootId,folderId}=transport?.destination??{};
+  if(![accountId,rootId,folderId].every(isDriveId)||rootId===folderId||!isHash(fingerprint))
+    throw new Error('DRIVE_DESTINATION');
+  return [...partition,'drive-upload',accountId,rootId,folderId,fingerprint];
+}
+function checkedDriveIntent(raw,key,expectedBytes){
+  if(raw===undefined)return null;
+  if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||
+     Object.keys(raw).length!==6||raw.version!==1||raw.fingerprint!==key[6]||
+     !isDriveId(raw.fileId)||raw.fileId===key[4]||raw.fileId===key[5]||
+     !Number.isSafeInteger(raw.bytes)||raw.bytes<54||raw.bytes>8*1024*1024+2100||
+     (expectedBytes!==undefined&&raw.bytes!==expectedBytes)||
+     !['pending','verified'].includes(raw.status)||
+     (raw.status==='pending'?raw.verifiedAt!==null:
+       !Number.isSafeInteger(raw.verifiedAt)||raw.verifiedAt<0))throw new Error('DRIVE_JOURNAL_INTEGRITY');
+  return Object.freeze({...raw});
+}
+function pruneMonthInTx(copiesStore,clocksStore,partition,targetMonth,clock,retention,verifiedCandidates,fail,onDone){
   const range=IDBKeyRange.bound([...partition,0],[...partition,Number.MAX_SAFE_INTEGER]);
-  const deletedTimes=[];
-  const req=copiesStore.openCursor(range);
-  req.onsuccess=()=>{
+  const pendingFingerprints=new Set(),deletedTimes=[];
+  const prefix=[...partition,'drive-upload'];
+  // Pending backup चे मूळ encrypted bytes remote verification पूर्ण होईपर्यंत जपले जातात.
+  const intents=clocksStore.openCursor(IDBKeyRange.bound(prefix,[...prefix,[]],false,true));
+  intents.onsuccess=()=>{
     try{
-      const cursor=req.result;
-      if(!cursor){onDone(deletedTimes);return;}
-      const time=cursor.key[2],copy=cursor.value;
-      const meta=copyMeta(time,copy);
-      if(meta.month===targetMonth&&!isProtected(time,copy,clock,retention)){
-        cursor.delete();
-        deletedTimes.push(time);
+      const entry=intents.result;
+      if(entry){
+        const key=entry.key;
+        if(key.length!==7||!key.slice(3,6).every(isDriveId)||key[4]===key[5]||!isHash(key[6]))throw new Error('DRIVE_JOURNAL_INTEGRITY');
+        const intent=checkedDriveIntent(entry.value,key);
+        if(!intent)throw new Error('DRIVE_JOURNAL_INTEGRITY');
+        if(intent.status==='pending')pendingFingerprints.add(intent.fingerprint);
+        entry.continue();return;
       }
-      cursor.continue();
+      const req=copiesStore.openCursor(range);
+      req.onsuccess=()=>{
+        try{
+          const cursor=req.result;
+          if(!cursor){onDone(deletedTimes);return;}
+          const time=cursor.key[2],copy=cursor.value;
+          const meta=copyMeta(time,copy);
+          if(meta.month===targetMonth&&!isProtected(time,copy,clock,retention)&&!pendingFingerprints.has(copy.fingerprint)&&
+             verifiedCandidates.get(time)===copy.fingerprint){
+            cursor.delete();
+            deletedTimes.push(time);
+          }
+          cursor.continue();
+        }catch(error){fail(error);}
+      };
     }catch(error){fail(error);}
   };
 }
 
-export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,seal,verify}){
+export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,seal,verify,autoPromoteMonthly=true,captureMonthEnd=false}){
   const partition=[owner,stream];
   const retentionKey=[...partition,'retention'];
+  const weeklyKey=[...partition,'weekly-readback'];
+  const week=7*24*60*60*1000;
   let connection,closed=false,generation=0,timer;
   const guard=()=>{if(closed)throw new Error('VAULT_CLOSED');gate.assert(session,owner);};
   async function db(){
@@ -143,6 +192,16 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
     return result;
   }
   function stop(){generation++;clearTimeout(timer);}
+  function weeklyRecord(raw,now){
+    if(raw===undefined)return {verifiedAt:null,snoozedUntil:null};
+    if(!raw||Object.keys(raw).length!==2||!(raw.verifiedAt===null||Number.isSafeInteger(raw.verifiedAt)&&raw.verifiedAt>=0&&raw.verifiedAt<=now)||
+       !(raw.snoozedUntil===null||Number.isSafeInteger(raw.snoozedUntil)&&raw.snoozedUntil>=0&&raw.snoozedUntil<=now+week))throw Error('VAULT_WEEKLY_CLOCK');
+    return raw;
+  }
+  function weeklyView(raw,now){
+    const state=weeklyRecord(raw,now),dueAt=state.verifiedAt===null?null:state.verifiedAt+week;
+    return Object.freeze({...state,dueAt,due:(dueAt===null||now>=dueAt)&&(state.snoozedUntil===null||now>=state.snoozedUntil)});
+  }
   async function keyDigest(secret){
     if(!isHash(secret))throw new TypeError('SCHEDULE_CONFIG');
     return digest(encoder.encode(JSON.stringify(['vyaj-vault-key',owner,stream,secret])));
@@ -175,6 +234,33 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
     if(verified.fingerprint!==copy.fingerprint)throw new Error('VAULT_INTEGRITY');
     return verified;
   }
+  // फक्त अंतिम log मधील exact prefix असलेली verified जुनी प्रत cleanup साठी पात्र.
+  // नवीन किंवा बदललेल्या प्रतांना transaction मध्ये पुन्हा ओळखून वगळले जाते.
+  async function verifiedPruneCandidates(handle,month,secret,final){
+    if(!Array.isArray(final.log))throw new Error('VAULT_PRUNE_PROOF_REQUIRED');
+    const prefix=final.log.map(event=>JSON.stringify(event));
+    const candidates=await transaction(handle,['copies'],'readonly',(tx,read)=>{
+      const times=[];
+      read(tx.objectStore('copies').openCursor(IDBKeyRange.bound([...partition,0],[...partition,Number.MAX_SAFE_INTEGER])),cursor=>{
+        if(!cursor)return times;
+        const meta=copyMeta(cursor.key[2],cursor.value);
+        if(meta.month===month&&!PROTECTED_TIERS.has(meta.tier)&&!meta.tags.some(t=>PROTECTED_TIERS.has(t))){
+          times.push(cursor.key[2]);
+          if(times.length>1000)throw new Error('VAULT_PRUNE_LIMIT');
+        }
+        cursor.continue();
+      });
+    });
+    const eligible=new Map();
+    for(const time of candidates){
+      guard();
+      const copy=await copyAt(handle,time);
+      const prior=await verifyCopyWithSecret(copy,secret);
+      if(prior.summary.pendingEvents===0&&Array.isArray(prior.log)&&prior.log.length<=prefix.length&&
+         prior.log.every((event,i)=>JSON.stringify(event)===prefix[i]))eligible.set(time,copy.fingerprint);
+    }
+    return eligible;
+  }
   async function check(secret,keyId,epoch){
     const active=()=>{guard();if(epoch!==generation)throw new Error('SCHEDULE_STOPPED');};
     const handle=await db();
@@ -188,11 +274,11 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
     if(previous)prevCopy=await copyAt(handle,previous.saved);
     const today=istParts(now);
     let promotedMonth=null,promotedEntry=null;
-    if(previous&&prevCopy&&typeof verify==='function'){
+    if(autoPromoteMonthly&&previous&&prevCopy&&typeof verify==='function'){
       const prevParts=istParts(previous.saved);
       if(prevParts.month<today.month&&!prevRetention.permanent[prevParts.month]){
         const verified=await verifyCopyWithSecret(prevCopy,secret);
-        if(verified.summary.pendingEvents===0){
+        if(verified.summary.pendingEvents===0&&verified.summary.createdBusinessDate===monthEnd(prevParts.month)){
           promotedMonth=prevParts.month;
           promotedEntry={time:previous.saved,fingerprint:prevCopy.fingerprint,businessDate:prevParts.date,verifiedAt:now,pendingEvents:0};
         }
@@ -200,7 +286,12 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
     }
     const payload=await snapshot();
     const content=await contentId(secret,payload);
-    const archive=previous?.content===content?null:await seal(payload,secret);
+    // The final calendar-day envelope is the one justified exception to changed-only
+    // scheduling; an earlier identical encrypted copy is not an authenticated month-end copy.
+    const finalDay=captureMonthEnd&&today.date===monthEnd(today.month);
+    const needsDatedCopy=finalDay&&prevCopy&&previous.content===content&&(await verifyCopyWithSecret(prevCopy,secret)).summary.createdBusinessDate!==today.date;
+    const archive=previous?.content===content&&!needsDatedCopy?null:await seal(payload,secret);
+    if(archive&&typeof verify==='function')await verifyCopyWithSecret(archive,secret);
     active();
     return transaction(handle,['clocks','copies'],'readwrite',(tx,read)=>{
       const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
@@ -348,7 +439,9 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
         const archive=await seal(payload,secret);
         const verified=await verifyCopyWithSecret(archive,secret);
         const pendingEvents=verified.summary.pendingEvents;
-        if(pruneRedundant&&pendingEvents>0)throw new Error('VAULT_PENDING_UNSAFE');
+        if(pendingEvents>0)throw new Error('VAULT_PENDING_UNSAFE');
+        requireMonthEnd(verified,month);
+        const candidates=pruneRedundant?await verifiedPruneCandidates(h,month,secret,verified):new Map();
         const today=istParts(now);
         return transaction(h,['clocks','copies'],'readwrite',(tx,read,setResult,fail)=>{
           const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
@@ -367,7 +460,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
               };
               clocks.put(next,retentionKey);
               if(pruneRedundant){
-                pruneMonthInTx(copies,partition,month,clock,next,fail,deletedTimes=>{
+                pruneMonthInTx(copies,clocks,partition,month,clock,next,candidates,fail,deletedTimes=>{
                   setResult(Object.freeze({month,time:slot,fingerprint:archive.fingerprint,pendingEvents,deletedTimes}));
                 });
               }else{
@@ -390,6 +483,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
       if(permCopy.fingerprint!==perm.fingerprint)throw new Error('VAULT_INTEGRITY');
       const verified=await verifyCopyWithSecret(permCopy,secret);
       if(verified.summary.pendingEvents>0)throw new Error('VAULT_PENDING_UNSAFE');
+      requireMonthEnd(verified,month);
       const approval=await digest(encoder.encode(JSON.stringify(['vyaj-vault-prune-month',name,owner,stream,keyId,month,perm.fingerprint])));
       guard();
       return Object.freeze({digest:approval,async prune(permit){
@@ -399,6 +493,8 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
         if(checkCopy.fingerprint!==perm.fingerprint)throw new Error('VAULT_INTEGRITY');
         const reverified=await verifyCopyWithSecret(checkCopy,secret);
         if(reverified.summary.pendingEvents>0)throw new Error('VAULT_PENDING_UNSAFE');
+        requireMonthEnd(reverified,month);
+        const candidates=await verifiedPruneCandidates(h,month,secret,reverified);
         return transaction(h,['clocks','copies'],'readwrite',(tx,read,setResult,fail)=>{
           const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
           let clock;
@@ -409,7 +505,7 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
             const current=checkedRetention(raw,keyId);
             if(current.permanent[month]?.time!==perm.time||current.permanent[month]?.fingerprint!==perm.fingerprint)
               throw new Error('VAULT_CONFLICT');
-            pruneMonthInTx(copies,partition,month,clock,current,fail,deletedTimes=>{
+            pruneMonthInTx(copies,clocks,partition,month,clock,current,candidates,fail,deletedTimes=>{
               setResult(Object.freeze({month,keptPermanentTime:perm.time,deletedTimes}));
             });
           });
@@ -480,6 +576,153 @@ export function createLocalBackupVault({name,owner,stream,gate,session,snapshot,
         });
       });
       guard();return result;
+    },
+    async driveUploadStatus(time,transport){
+      guard();
+      if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');
+      const handle=await db(),copy=await copyAt(handle,time);
+      const key=driveKey(partition,transport,copy.fingerprint);
+      const status=await transaction(handle,['clocks'],'readonly',(tx,read)=>{
+        read(tx.objectStore('clocks').get(key),raw=>checkedDriveIntent(raw,key,copy.file.size));
+      });
+      guard();return status;
+    },
+    async prepareDriveUpload(time,secret,transport,fileId){
+      guard();
+      if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');
+      if(typeof transport?.reserveId!=='function'||typeof transport?.publish!=='function')throw new Error('DRIVE_ADAPTER');
+      const handle=await db(),copy=await copyAt(handle,time);
+      await verifyCopyWithSecret(copy,secret);
+      const key=driveKey(partition,transport,copy.fingerprint);
+      const [accountId,rootId,folderId]=key.slice(3,6);
+      // Mutable caller configuration बदलली तरी आधी मंजूर केलेले destination वापरले जाते.
+      const destination=Object.freeze({accountId,rootId,folderId});
+      const assertDestination=()=>{
+        guard();
+        const current=transport.destination;
+        if(current?.accountId!==accountId||current.rootId!==rootId||current.folderId!==folderId)
+          throw new Error('DRIVE_DESTINATION_CHANGED');
+      };
+      function checkId(id){
+        if(!isDriveId(id)||id===rootId||id===folderId)throw new Error('DRIVE_ID');
+        return id;
+      }
+      if(fileId!==undefined)checkId(fileId);
+      async function readIntent(){
+        return transaction(handle,['clocks'],'readonly',(tx,read)=>{
+          read(tx.objectStore('clocks').get(key),raw=>checkedDriveIntent(raw,key,copy.file.size));
+        });
+      }
+      const before=await readIntent();
+      assertDestination();
+      if(before&&fileId!==undefined&&before.fileId!==fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+      const candidate=before?.fileId??fileId??await transport.reserveId(assertDestination,copy.fingerprint);
+      checkId(candidate);assertDestination();
+      // दोन tabs ने स्वतंत्र IDs reserve केले तरी transaction मध्ये एकच ID कायमचा निवडला जातो.
+      const intent=await transaction(handle,['clocks','copies'],'readwrite',(tx,read)=>{
+        const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
+        read(copies.get([...partition,time]),currentCopy=>{
+          assertDestination();
+          if(!currentCopy||currentCopy.fingerprint!==copy.fingerprint||
+             !(currentCopy.file instanceof Blob)||currentCopy.file.size!==copy.file.size)
+            throw new Error('DRIVE_SOURCE_CHANGED');
+          read(clocks.get(key),raw=>{
+            assertDestination();
+            const existing=checkedDriveIntent(raw,key,copy.file.size);
+            if(existing){
+              if(fileId!==undefined&&existing.fileId!==fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+              return existing;
+            }
+            const next={version:1,fileId:candidate,fingerprint:copy.fingerprint,bytes:copy.file.size,
+              status:'pending',verifiedAt:null};
+            clocks.add(next,key);return Object.freeze(next);
+          });
+        });
+      });
+      assertDestination();
+      const boundTransport=Object.freeze({destination,reserveId:()=>transport.reserveId(assertDestination),
+        async publish(args,check){
+          // PIN permit आधीच वापरली आहे. पुनर्पडताळणी सुरू होताना जुन्या success receipt वर विसंबू नये.
+          await transaction(handle,['clocks','copies'],'readwrite',(tx,read)=>{
+            const clocks=tx.objectStore('clocks'),copies=tx.objectStore('copies');
+            read(copies.get([...partition,time]),source=>{
+              check();
+              if(!source||source.fingerprint!==copy.fingerprint||!(source.file instanceof Blob)||source.file.size!==copy.file.size)
+                throw new Error('DRIVE_SOURCE_CHANGED');
+              read(clocks.get(key),raw=>{
+                check();
+                const existing=checkedDriveIntent(raw,key,copy.file.size);
+                if(!existing||existing.fileId!==intent.fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+                clocks.put({...existing,status:'pending',verifiedAt:null},key);
+              });
+            });
+          });
+          check();
+          return transport.publish(args,check);
+        }});
+      const plan=await prepareDemoDriveUpload({transport:boundTransport,gate,session,owner,stream,file:copy.file,
+        fingerprint:copy.fingerprint,fileId:intent.fileId,assertCurrent:assertDestination});
+      return Object.freeze({...plan,receipt:intent,async upload(permit){
+        assertDestination();
+        // Intent हरवली किंवा बदलली तर cloud write करण्याऐवजी सुरक्षितपणे थांबा.
+        const current=await readIntent();
+        assertDestination();
+        if(!current||current.fileId!==intent.fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+        const receipt=await plan.upload(permit);
+        assertDestination();
+        if(receipt?.status!=='verified'||receipt.fileId!==intent.fileId||
+           receipt.fingerprint!==copy.fingerprint||receipt.bytes!==copy.file.size)
+          throw new Error('DRIVE_RECEIPT_INVALID');
+        // Remote readback नंतरच verified. Local commit अयशस्वी झाल्यास त्याच ID ने retry.
+        const stored=await transaction(handle,['clocks'],'readwrite',(tx,read)=>{
+          const clocks=tx.objectStore('clocks');
+          read(clocks.get(key),raw=>{
+            assertDestination();
+            const existing=checkedDriveIntent(raw,key,copy.file.size);
+            if(!existing||existing.fileId!==intent.fileId)throw new Error('DRIVE_INTENT_CONFLICT');
+            const now=Date.now();
+            if(!Number.isSafeInteger(now)||now<0)throw new Error('VAULT_CLOCK');
+            const next={...existing,status:'verified',verifiedAt:Math.max(now,existing.verifiedAt??0)};
+            clocks.put(next,key);return Object.freeze(next);
+          });
+        });
+        assertDestination();
+        return Object.freeze({...receipt,receipt:stored});
+      }});
+    },
+    async weeklyReadbackStatus(){
+      const h=await db(),now=Date.now();
+      const result=await transaction(h,['clocks'],'readonly',(tx,read)=>read(tx.objectStore('clocks').get(weeklyKey),raw=>weeklyView(raw,now)));guard();return result;
+    },
+    async snoozeWeeklyReadback(days){
+      if(![1,3,7].includes(days))throw Error('VAULT_SNOOZE');
+      const h=await db(),now=Date.now();
+      return transaction(h,['clocks'],'readwrite',(tx,read)=>{const store=tx.objectStore('clocks');
+        read(store.get(weeklyKey),raw=>{guard();const state=weeklyRecord(raw,now),next={...state,snoozedUntil:now+days*86400000};store.put(next,weeklyKey);return weeklyView(next,now);});
+      });
+    },
+    // Read-back from caller-selected files is evidence of bytes, not proof of physical storage location.
+    async reviewReadback(time,secret,deviceFile,driveFile=null){
+      guard();if(!Number.isSafeInteger(time)||time<0)throw Error('VAULT_TIME');
+      const keyId=await keyDigest(secret),h=await db();await verifyKeyMatch(h,keyId);
+      const copy=await copyAt(h,time),verified=await verifyCopyWithSecret(copy,secret);
+      async function match(file){
+        if(!(file instanceof Blob)||file.size!==copy.file.size||await digest(await file.arrayBuffer())!==copy.fingerprint)throw Error('VAULT_READBACK_MISMATCH');
+        await verifyCopyWithSecret({file,fingerprint:copy.fingerprint},secret);guard();
+      }
+      await match(deviceFile);if(driveFile!==null)await match(driveFile);
+      const payload=await snapshot();guard();
+      const current=Array.isArray(payload.log)&&Array.isArray(verified.log)&&verified.log.length<=payload.log.length&&verified.log.every((x,i)=>JSON.stringify(x)===JSON.stringify(payload.log[i]));
+      if(!current)throw Error('VAULT_READBACK_DIVERGED');
+      if(verified.log.length===payload.log.length&&verified.summary.pendingEvents===0&&payload.log.length===payload.headRevision){
+        const now=Date.now();
+        await transaction(h,['clocks'],'readwrite',(tx,read)=>{const store=tx.objectStore('clocks');
+          read(store.get(weeklyKey),raw=>{guard();weeklyRecord(raw,now);store.put({verifiedAt:now,snoozedUntil:null},weeklyKey);});
+        });guard();
+      }
+      return {summary:verified.summary,log:verified.log,currentLog:payload.log,currentPending:payload.log.length-payload.headRevision,
+        fingerprint:copy.fingerprint,deviceBytesMatched:true,driveBytesMatched:driveFile!==null,
+        exactHead:verified.log.length===payload.log.length,sourceProvenanceVerified:false};
     },
     async prepareDownload(time){
       if(!Number.isSafeInteger(time)||time<0)throw new RangeError('VAULT_TIME');

@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Legacy backup review — VYAJ INFINITY X</title><link rel="stylesheet" href="style.css"></head>
+<body><main><section class="card">
+<h1>Legacy backup — read-only review</h1>
+<p class="warning">Read-only local validation. Use synthetic files for testing. Real owner backup review requires your separate approval. No upload, import, storage, automatic reconciliation or cloud connection. This report cannot establish independent source provenance or missing audit/queue history.</p>
+<form id="review-form" autocomplete="off">
+<label>Legacy encrypted .enc.json file <input id="archive" type="file" accept=".json,application/json" required></label>
+<label>Expected legacy owner UID <input id="owner" minlength="1" maxlength="128" required autocomplete="off"></label>
+<label>Backup passkey <input id="passkey" type="password" minlength="6" maxlength="1024" required autocomplete="off"></label>
+<div class="actions"><button id="review">Review encrypted backup</button><button id="clear" type="button">Clear review</button><a href="./index.html?secure=1">Return to encrypted demo</a></div>
+</form><p id="status" role="status"></p><div id="result" aria-live="polite"></div>
+</section></main><script type="module" src="migration-review.mjs"></script></body></html>

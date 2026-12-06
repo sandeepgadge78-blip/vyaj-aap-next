@@ -23,3 +23,18 @@ test('synthetic owner-only read probe, all financial writes denied',async()=>{
     await assertFails(getDoc(doc(owner,'users/demo-owner/journalEntries/test')));
   }finally{await env.cleanup();}
 });
+
+// Candidate production file remains deny-all; run only against local synthetic emulator.
+test('candidate Firestore rules deny owner reads and all financial writes',async()=>{
+  const address=process.env.FIRESTORE_EMULATOR_HOST;
+  if(!/^127\.0\.0\.1:[0-9]{1,5}$/.test(address??''))throw Error('LOCAL_EMULATOR_REQUIRED');
+  const port=Number(address.split(':')[1]);if(port<1||port>65535)throw Error('PORT');
+  const env=await initializeTestEnvironment({projectId:'demo-vyaj-owner-probe',firestore:{host:'127.0.0.1',port,rules:await readFile(new URL('../../firebase/firestore.rules',import.meta.url),'utf8')}});
+  try{
+    const path='users/demo-owner/journalEntries/synthetic';
+    await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),path),{amount:'100'}));
+    for(const db of [env.unauthenticatedContext().firestore(),env.authenticatedContext('demo-owner',{email_verified:true,firebase:{sign_in_provider:'password'}}).firestore()]){
+      await assertFails(getDoc(doc(db,path)));await assertFails(setDoc(doc(db,path),{amount:'200'}));await assertFails(deleteDoc(doc(db,path)));
+    }
+  }finally{await env.cleanup();}
+});

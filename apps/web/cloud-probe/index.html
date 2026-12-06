@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://apis.google.com https://www.gstatic.com; style-src 'self'; img-src 'self' data: https:; connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://vyaj-infinity-x-demo.firebaseapp.com; frame-src https://vyaj-infinity-x-demo.firebaseapp.com https://accounts.google.com; base-uri 'none'; form-action 'none'">
+<title>Isolated Firebase owner authentication probe</title><link rel="stylesheet" href="./style.css"></head>
+<body><main><section class="card"><h1>Firebase demo authentication check</h1>
+<p class="warning">Only approved project vyaj-infinity-x-demo. API key must be copied from that exact demo project; the token claims are checked after sign-in. Never enter a production API key or account. No Firestore, customer data, writes or production project. Use an existing demo owner account. Google sign-in can provision a new demo Auth user if you select a different account; select only the intended owner. Public web config only; never enter a service-account key. Credentials are sent only to the Firebase Auth SDK when you explicitly sign in; no persistence.</p>
+<label>Firebase Web API key <input id="api-key" autocomplete="off" maxlength="180"></label>
+<label>Firebase Web App ID <input id="app-id" autocomplete="off" maxlength="150"></label>
+<label>Expected demo owner UID <input id="owner" autocomplete="off" maxlength="128"></label>
+<label><input id="demo-confirm" type="checkbox"> I verified this configuration in the demo project console.</label>
+<label>Demo email <input id="email" type="email" autocomplete="off" maxlength="320"></label>
+<label>Demo password <input id="password" type="password" autocomplete="off" maxlength="1024"></label>
+<div class="actions"><button id="configure">Prepare demo authentication</button><button id="email-signin" disabled>Sign in with email</button><button id="google-signin" disabled>Sign in with Google</button><button id="enroll" disabled>Send demo email verification</button><button id="verify" disabled>Verify owner identity and session</button><button id="signout" disabled>Sign out and clear</button></div>
+<p id="status" role="status">No network request made yet.</p>
+</section></main><script type="module" src="./probe.mjs"></script></body></html>
