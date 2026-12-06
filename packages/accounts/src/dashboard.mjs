@@ -104,3 +104,10 @@ export function dashboardView(ledger,{month,asOf,query='',job='all',status='all'
  });
  return Object.freeze({month,asOf:cutoff,revision:snapshot.revision,balances,progress,cash,alerts,customers:Object.freeze(filtered),matchedCustomers:filtered.length});
 }
+
+// UI-only paging: totals and filtering remain over the full canonical read model.
+export function dashboardPage(view,page=1,size=25){
+ if(!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(size)||size<1||size>100)throw Error('DASH_PAGE');
+ const total=view.customers.length,pages=Math.max(1,Math.ceil(total/size)),current=Math.min(page,pages),start=(current-1)*size;
+ return Object.freeze({page:current,pages,total,from:total?start+1:0,to:Math.min(start+size,total),customers:Object.freeze(view.customers.slice(start,start+size))});
+}

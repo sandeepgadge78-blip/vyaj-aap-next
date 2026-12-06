@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 export PATH="$PWD/node_modules/.bin:$PATH"
 sh scripts/build-business-demo.sh
 sh scripts/build-navigation-demo.sh
+node scripts/verify-built-graph.mjs
 eslint packages tests
 node --check apps/web/business-demo/main.mjs
 node --check apps/web/business-demo/ledger-worker.mjs

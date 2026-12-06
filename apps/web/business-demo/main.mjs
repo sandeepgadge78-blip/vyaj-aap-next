@@ -10,7 +10,7 @@ import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells,masterPag
 import {createReadWorker} from './read-worker.mjs';
 import {parseStatement,reconcileBank} from './packages/accounts/src/bank-reconciliation.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} from './packages/accounts/src/notifications.mjs';
-import {dashboardView,widgetLayout,clearDashboardReadModel} from './packages/accounts/src/dashboard.mjs';
+import {dashboardView,dashboardPage,widgetLayout,clearDashboardReadModel} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
 import {activityExplorer,activityView,activityCsv,shiftActivityDate,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft,interestEstimate,emiEstimate,MAX_DOCUMENT_BYTES} from './packages/accounts/src/document-workflows.mjs';
@@ -18,7 +18,14 @@ import {parseRupees,parseRate} from './dist/finance/core.js';
 const owner='demo',date='2026-12-05',secureMode=new URLSearchParams(location.search).get('secure')==='1';
 let b=new BusinessLedger(owner),shell=null,gate=null,verifier=null,secureActive=false,secureGeneration=0;
 const readWorker=createReadWorker();let viewGeneration=0;
-function invalidateReadWork(){viewGeneration++;readWorker.cancel();clearDashboardReadModel(b);}
+const downloadUrls=new Set();
+function revokeDownload(url){if(downloadUrls.delete(url))URL.revokeObjectURL(url);}
+function downloadFile(file,name){
+ const url=URL.createObjectURL(file);downloadUrls.add(url);
+ const link=el('a');link.href=url;link.download=name;
+ try{document.body.append(link);link.click();}finally{link.remove();setTimeout(()=>revokeDownload(url),1000);}
+}
+function invalidateReadWork(){viewGeneration++;readWorker.cancel();clearDashboardReadModel(b);for(const url of downloadUrls)revokeDownload(url);}
 async function backgroundRead(kind,payload){
  const generation=viewGeneration,ledger=b,revision=b.revision;
  if(privateMode||secureMode&&(!secureActive||!shell.tick()))throw Error('WORKER_LOCKED');
@@ -127,7 +134,7 @@ async function downloadXlsx(type,args,name){
  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
  await approveExport('XLSX:'+hash);
  if(generation!==viewGeneration||revision!==b.revision||privateMode||secureMode&&!secureActive)return;
- const url=URL.createObjectURL(file),link=el('a');link.href=url;link.download=name+'.xlsx';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ downloadFile(file,name+'.xlsx');
 }
 function customerList(){
  if(privateMode){render();return;}
@@ -139,14 +146,19 @@ function customerList(){
 function metric(name,value){const n=el('div',undefined,'metric');n.append(el('span',name,'muted'),el('strong',value));return n;}
 function card(title,lines){const n=el('article',undefined,'card');n.append(el('h3',title));for(const line of lines)n.append(el('p',line));return n;}
 function showRows(title,rows){const n=card(title,rows.length?rows.map(r=>r.date+' · '+r.category+' · '+rupees(r.incoming)+' जमा / '+rupees(r.outgoing)+(r.correction?' दुरुस्ती (प्रत्यक्ष परतावा नाही)':' खर्च')):['नोंद नाही']);$('panel').append(n);}
+let dashPage=1,dashPageKey=null;
 function renderDashboard(){
  $('dashboard-content').replaceChildren();$('widget-options').replaceChildren();$('dashboard-date').textContent='';
  $('dashboard').hidden=privateMode||!dashboardOpen;
- if(privateMode||!dashboardOpen)return;
+ if(privateMode){dashPage=1;dashPageKey=null;return;}
+ if(!dashboardOpen)return;
  const ym=$('month').value;
  if(!ym||ym>date.slice(0,7)){$('dashboard-content').append(card('Dashboard',['भविष्यातील महिन्याची प्रत्यक्ष नोंद उपलब्ध नाही.']));return;}
  const filters=Object.fromEntries(filterIds.map(k=>[k,$('dash-'+k).value]));
  const d=dashboardView(b,{month:ym,asOf:date,...filters});
+ const pageKey=JSON.stringify([ym,date,d.revision.toString(),filters]);
+ if(pageKey!==dashPageKey){dashPage=1;dashPageKey=pageKey;}
+ const page=dashboardPage(d,dashPage);dashPage=page.page;
  $('dashboard-date').textContent='नोंदी '+d.asOf+' पर्यंत · वायदा सूचना याच तारखेसाठी · Filters फक्त ग्राहक सूचीवर';
  for(let i=0;i<widgets.length;i++){
   const w=widgets[i],row=el('div',undefined,'row widget-option'),label=el('label'),check=el('input');check.type='checkbox';check.checked=w.visible;
@@ -173,10 +185,15 @@ function renderDashboard(){
   },
   customers:()=>{
    const n=card(labels.customers,[d.matchedCustomers+' / '+d.balances.customers+' ग्राहक']);if(!d.customers.length)n.append(el('p','जुळणारा ग्राहक नाही.'));
-   for(const c of d.customers){
+   for(const c of page.customers){
     const row=el('div',undefined,'customer-row');row.append(el('strong',c.name),el('p','कर्ज '+rupees(c.loanPrincipal)+' · उधारी '+rupees(c.udhaari)+' · बाकी '+rupees(c.due)),
      el('p',c.accounts.map(a=>a.label+' · '+a.status+(a.payment?' / '+a.payment:'')).join(' | ')||'खाते नाही'),el('p',c.signals.map(k=>signalLabels[k]).join(' · ')||'वायदा / बाकी संकेत नाही'));
     row.append(button('खाते तपशील '+c.name,()=>{$('query').value='';selected=c.id;tab='ledger';customerList();$('customer').focus();}));n.append(row);
+   }
+   if(page.pages>1){
+    const controls=el('div',undefined,'actions'),prev=button('मागील ग्राहक',()=>{dashPage--;renderDashboard();}),next=button('पुढील ग्राहक',()=>{dashPage++;renderDashboard();});
+    prev.disabled=page.page===1;next.disabled=page.page===page.pages;
+    controls.append(prev,el('span',page.from+'–'+page.to+' / '+page.total),next);n.append(controls);
    }return n;
   },
   cash:()=>card(labels.cash,['Journal जमा '+rupees(d.cash.incoming),'Journal खर्च '+rupees(d.cash.outgoing),'Net '+rupees(d.cash.net),'दुरुस्ती Net '+rupees(d.cash.correctionNet),'Receipt आधारित जमा '+rupees(d.cash.actualIncoming),'Receipt आधारित खर्च '+rupees(d.cash.actualOutgoing),'Bank statement द्वारे पडताळलेले नाही.'])
@@ -857,6 +874,8 @@ if(secureMode){
    if(!secureActive||!box.isConnected)return;
    const lines=['Relationship: '+result.relationship,'Matching prefix events '+result.shared,'Archive confirmed/pending '+result.archiveConfirmed+' / '+result.archivePending,'Source provenance not verified. Neither ledger nor queue is changed. No automatic merge or overwrite.'];
    for(const [label,v] of [['Current',result.current],['Archive',result.archive]])lines.push(label+' revision '+v.revision+' · accounts '+v.accounts+' · customers '+v.customers+' · principal '+rupees(v.principal)+' · due '+rupees(v.due)+' · wallet '+rupees(v.wallet)+' · udhaari '+rupees(v.udhaari)+' · cash net '+rupees(v.cashNet)+' · balanced journal '+(v.balanced?'yes':'no'));
+   lines.push('Record reconciliation ('+result.records.month+'): '+(result.records.exact?'identical records':'differences found'));
+   for(const [group,v] of Object.entries(result.records.groups))lines.push(group+': missing '+v.missing+' / added '+v.added+' / changed '+v.changed);
    comparison.append(card('Archive reconciliation',lines));candidate.value='';status('Read-only archive review completed.');
   }));box.append(compare,comparison);
   const days=field(box,'Snooze weekly reminder','','1',[['1','1 day'],['3','3 days'],['7','7 days']]);
@@ -868,8 +887,8 @@ if(secureMode){
    vbutton(view.status.halfMonthlyEnabled?'Disable optional half-monthly':'Enable optional half-monthly',async()=>{await shell.configureRetention(getSecret(),!view.status.halfMonthlyEnabled,criticalPin);status('Retention preference saved. No deletion.');}));
   for(const entry of view.entries){
    const item=card(entry.tier+' · '+entry.businessDate,[entry.tags.join(', '),new Date(entry.time).toISOString()]);
-   item.append(vbutton('Download encrypted archive',async()=>{const file=await shell.downloadBackup(entry.time,criticalPin);if(!secureActive)return;
-    const url=URL.createObjectURL(file),link=el('a');link.href=url;link.download='vyaj-demo-'+entry.time+'.vyaj';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);status('Encrypted download requested. Verify the independent destination.');}));
+   item.append(vbutton('Download encrypted archive',async()=>{const generation=viewGeneration,file=await shell.downloadBackup(entry.time,criticalPin);if(!secureActive||generation!==viewGeneration||!item.isConnected)return;
+    downloadFile(file,'vyaj-demo-'+entry.time+'.vyaj');status('Encrypted download requested. Verify the independent destination.');}));
    const review=el('div'),device=field(item,'Device readback archive','file',''),drive=field(item,'Drive readback archive (optional)','file',''),month=field(item,'Month to verify','month',entry.businessDate.slice(0,7));
    device.accept=drive.accept='.vyaj,.vyajbkp,application/octet-stream';
    const check=el('button','Review backup proof');check.type='button';check.addEventListener('click',action(async()=>{

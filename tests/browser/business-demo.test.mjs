@@ -378,3 +378,40 @@ test('Guardian worker verifies actual double-entry hash chain, independent head 
  await page.waitForFunction(()=>document.querySelector('#guardian [role=status]')?.textContent.includes('Matches retained head at revision 0'));
  await page.locator('#privacy').click();assert.equal(await page.locator('#guardian').textContent(),'');assert.deepEqual(errors,[]);
 });
+test('dashboard pagination preserves full counts and resets after search',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);
+ for(let i=1;i<=24;i++){
+  await page.getByRole('button',{name:'New sample customer'}).click();
+  await page.getByLabel('Profile name').fill('Paging '+String(i).padStart(2,'0'));
+  await page.getByRole('button',{name:'Save sample profile'}).click();
+ }
+ const list=page.locator('[data-widget="customers"]');
+ assert.equal(await list.locator('.customer-row').count(),25);
+ assert.match(await list.textContent(),/26 \/ 26/);
+ await list.getByRole('button',{name:'पुढील ग्राहक'}).click();
+ assert.equal(await list.locator('.customer-row').count(),1);
+ assert.equal(await list.getByRole('button',{name:'पुढील ग्राहक'}).isDisabled(),true);
+ await page.locator('#dash-query').fill('Paging 01');
+ assert.equal(await list.locator('.customer-row').count(),1);assert.match(await list.textContent(),/Paging 01/);
+ assert.match(await list.textContent(),/1 \/ 26/);
+ assert.equal(await list.getByRole('button',{name:'पुढील ग्राहक'}).count(),0);
+});
+test('privacy immediately revokes an outstanding temporary export URL',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());await page.goto(url);
+ await page.evaluate(()=>{
+  const revoke=URL.revokeObjectURL.bind(URL),click=window.HTMLAnchorElement.prototype.click;
+  const revoked=new Set();
+  URL.revokeObjectURL=url=>{revoked.add(url);revoke(url);};
+  window.HTMLAnchorElement.prototype.click=function(){
+   if(!this.download.endsWith('.xlsx'))return click.call(this);
+   const url=this.href;
+   document.querySelector('#privacy').click();
+   document.documentElement.dataset.exportRevoked=String(revoked.has(url));
+  };
+ });
+ await page.getByRole('button',{name:'Master report',exact:true}).click();
+ await page.getByRole('button',{name:'Master XLSX'}).click();
+ await page.waitForFunction(()=>document.documentElement.dataset.exportRevoked!==undefined);
+ assert.equal(await page.locator('html').getAttribute('data-export-revoked'),'true');
+ assert.equal(await page.locator('#summary').textContent(),'');
+});

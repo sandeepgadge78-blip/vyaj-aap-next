@@ -295,8 +295,8 @@ test('intelligence and independent diagnostics respect trusted head and lock, no
 test('encrypted archive dry run detects older, matching, ahead and divergent prefixes without mutation',async t=>{
  const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),secret='a4'.repeat(32);
  const empty=await f.call(p,'export',secret,i.anchor),r=await f.call(p,'commit',[profile,loan],0n,i.anchor),full=await f.call(p,'export',secret,r.anchor);
- const older=await f.call(p,'reviewArchive',r.anchor,empty,secret);assert.equal(older.relationship,'older-prefix');assert.equal(older.current.principal,6500000n);assert.equal(older.archive.principal,0n);assert.equal(older.mayOverwrite,false);
- const match=await f.call(p,'reviewArchive',r.anchor,full,secret);assert.equal(match.relationship,'matching');assert.equal(match.archive.cashNet,-6500000n);assert.equal(match.archiveConfirmed,2);assert.equal(match.mayAcknowledge,false);
+ const older=await f.call(p,'reviewArchive',r.anchor,empty,secret);assert.equal(older.relationship,'older-prefix');assert.equal(older.current.principal,6500000n);assert.equal(older.archive.principal,0n);assert.equal(older.mayOverwrite,false);assert.equal(older.records.groups.accounts.missing,1);assert.equal(older.records.exact,false);
+ const match=await f.call(p,'reviewArchive',r.anchor,full,secret);assert.equal(match.relationship,'matching');assert.equal(match.archive.cashNet,-6500000n);assert.equal(match.archiveConfirmed,2);assert.equal(match.mayAcknowledge,false);assert.equal(match.records.exact,true);
  const q=await open(f,'comparison');const j=await f.call(q,'initialize');
  assert.equal((await f.call(q,'reviewArchive',j.anchor,full,secret)).relationship,'archive-ahead');
  const altered={...profile,event:{...profile.event,profile:{...profile.event.profile,name:'different synthetic customer'}}};
@@ -334,4 +334,21 @@ test('read model cannot mask another tab commit or bypass lock',async t=>{
  await assert.rejects(f.call(p,'dashboard',head.anchor,filters),/ANCHOR_CONFLICT/);
  const updated=await f.call(p,'dashboard',next.anchor,filters);assert.equal(updated.data.balances.due,650000n);
  await f.call(p,'lock');await assert.rejects(f.call(p,'dashboard',next.anchor,filters),/SESSION_DENIED/);
+});
+test('Chromium Ed25519 verifies the exact canonical business prefix without granting remote ACK',async t=>{
+ const f=await fixture(t),p=await f.page();
+ const result=await p.evaluate(async command=>{
+  const {BusinessLedger}=await import('/packages/accounts/src/business-ledger.mjs');
+  const {ledgerHashProof}=await import('/packages/data/src/ledger-hash-chain.mjs');
+  const {businessReceiptPayload,verifyBusinessReceipt}=await import('/packages/sync/src/business-receipt.mjs');
+  const b=new BusinessLedger(command.owner);b.commit([command],0n);
+  const stream='business-integrated-v1',key=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']),log=b.snapshot();
+  const {head}=await ledgerHashProof(command.owner,stream,log,b.entries());
+  const signature=Array.from(new Uint8Array(await crypto.subtle.sign('Ed25519',key.privateKey,businessReceiptPayload(command.owner,1,head))),x=>x.toString(16).padStart(2,'0')).join('');
+  const receipt={owner:command.owner,stream,sequence:1,head,signature};
+  const valid=await verifyBusinessReceipt({owner:command.owner,log,receipt,publicKey:key.publicKey});
+  let rejected=false;try{await verifyBusinessReceipt({owner:command.owner,log,receipt:{...receipt,head:'0'.repeat(64)},publicKey:key.publicKey});}catch{rejected=true;}
+  return {pending:valid.pending.length,mayAcknowledge:valid.mayAcknowledge,rejected};
+ },profile);
+ assert.deepEqual(result,{pending:0,mayAcknowledge:false,rejected:true});
 });

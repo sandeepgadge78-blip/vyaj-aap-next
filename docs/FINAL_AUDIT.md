@@ -1,5 +1,7 @@
 # Independent final audit — 2026-12-06 (IST)
 
+**Continuation:** Phase 11–15 incremental evidence and current remaining production gates are in [PHASE11_15_STATUS.md](PHASE11_15_STATUS.md). The historical test counts below are superseded by that report; the 38/68 grouped baseline remains unchanged.
+
 ## Scope and baseline
 Candidate repository `sandeepgadge78-blip/vyaj-aap-next`, branch `phase06/customer-directory`, open unmerged Draft PR #6. Starting verified remote commit `8964df4853e24a382efd49178d340765960fd7f8`, exact starting local tree `48a1f465a36db0580b42f9eb4244d7457c5edc09`. Read the available consolidated handover (v8, including earlier phase evidence), AGENTS, blueprint, decisions, inventory, 24-group parity matrix, phase status documents, financial/security/migration/release contracts and current implementation/test sources. Current checkout is a reconstructed tree, not remote commit history. Old repository remains read-only; prior pinned legacy source `2fe95f785e24430f7543bfc1c666e7b6fc933389` and sampled old-source reviews are evidence, not exhaustive current legacy click-path replay. Unavailable previous conversations and actual source data must not be invented. No production modifications, merge, deployment, paid services, rules publication or live credentials.
 
