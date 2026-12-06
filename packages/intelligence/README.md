@@ -1,0 +1,3 @@
+# Intelligence
+Deterministic local smart-draft review, Marathi numeric phrases, bounded SMS batch, exact candidate hints and manual handoff to the existing preview/confirmation form. Never post from inference, never treat UPI request as receipt or claim persisted reference deduplication. Local-only speech adapter checks installed language model availability; no network fallback or automatic language download. Real device voice and image OCR engine are pending; paste/transcription review is available.
+Assessed-month ageing, repayment-only risk indicators, known health pillars (overall score withheld without evidence), explicit hypothetical recovery scenario and bounded universal search. No external AI, autonomous payments, credit decision or guaranteed prediction.

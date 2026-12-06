@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="mr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; worker-src 'self'; manifest-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#101725"><link rel="manifest" href="./manifest.webmanifest"><title>VYAJ INFINITY X — Customer 360 Demo</title><link rel="stylesheet" href="./style.css"></head>
+<body><main>
+<section class="card" aria-label="Offline application shell"><p id="offline-shell-status" role="status">Offline app shell not installed. Synthetic workspace only.</p><button id="offline-shell-install" type="button">Prepare offline app shell</button></section>
+<section id="secure-shell" hidden>
+ <h1>VYAJ INFINITY X — Encrypted synthetic workspace</h1><p><a href="./migration-review.html">Legacy encrypted backup review (read-only)</a></p>
+ <p class="warning">For synthetic records only. No real Firebase login or device keystore. PIN verifier is tab-local; use a separate random 64-character hex data key and retain the last confirmed head externally. Do not enter real customer data.</p>
+ <div id="secure-login" class="card">
+ <label>Demo database name <input id="secure-name" value="local" maxlength="40" autocomplete="off"></label>
+ <label>Operation <select id="secure-mode"><option value="resume">Resume verified head</option><option value="initialize">Create empty workspace</option><option value="restore">Restore into empty workspace</option><option value="recover">Resume externally verified pending head</option></select></label>
+ <label>Data key (64 hex) <input id="secure-key" type="password" maxlength="64" autocomplete="off"></label>
+ <label>Tab PIN (6 digits) <input id="secure-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+ <label>Trusted head / pending anchor <input id="secure-anchor" maxlength="64" autocomplete="off"></label>
+ <label>Restore archive <input id="secure-file" type="file" accept=".vyaj,application/octet-stream"></label>
+ <label>Archive recovery key (64 hex) <input id="secure-restore-key" type="password" maxlength="64" autocomplete="off"></label>
+ <div class="actions"><button id="secure-open" type="button">Open encrypted workspace</button><button id="secure-generate" type="button">Generate data key</button><button id="secure-reveal" type="button">Show / hide generated key</button></div>
+ </div>
+ <div id="secure-controls" class="card" hidden>
+ <p>Confirmed head — retain externally after every write.</p><input id="secure-head" readonly aria-label="Confirmed head anchor">
+ <div class="actions"><button id="secure-lock" type="button">Lock now</button><button id="secure-logout" type="button">Demo sign out</button><button id="secure-seed" type="button">Add synthetic fixtures</button><button id="secure-backups" type="button">Backup vault</button></div>
+ <section id="secure-vault" hidden></section>
+ </div><p id="secure-status" role="status"></p>
+</section>
+<div id="business-content"><header><div><h1>VYAJ INFINITY X</h1><p>Dashboard आणि Customer 360 · Phase 06 integrated</p></div><span class="badge">Synthetic memory demo</span></header>
+<p id="memory-warning" class="warning">फक्त नमुना व्यवहार. या screen मध्ये प्रत्यक्ष ग्राहकांचा डेटा किंवा Cloud जतन होत नाही. Page refresh केल्यास नमुना परत तयार होतो. <a href="?secure=1">Encrypted synthetic workspace</a></p>
+<div class="row"><h2>व्यवसाय Dashboard</h2><div class="actions"><button id="privacy" type="button" aria-pressed="false">गोपनीयता मोड</button><button id="dashboard-toggle" type="button" aria-expanded="true" aria-controls="dashboard">Dashboard लपवा</button></div></div>
+<div class="actions"><button id="settings-toggle" type="button" aria-expanded="false">Settings</button><button id="guardian-toggle" type="button" aria-expanded="false">Guardian</button></div>
+<section id="settings" hidden></section><section id="guardian" hidden></section>
+<section id="dashboard">
+ <p id="dashboard-date" class="muted"></p>
+ <div id="dashboard-controls" class="toolbar">
+  <label>Dashboard शोध <input id="dash-query" type="search" maxlength="200" placeholder="ग्राहक / खाते / फोन"></label>
+  <label>नोकरी <select id="dash-job"><option value="all">सर्व</option><option value="govt">सरकारी</option><option value="private">खाजगी</option><option value="business">व्यवसाय</option><option value="">न दिलेली</option></select></label>
+  <label>खाते स्थिती <select id="dash-status"><option value="all">सर्व</option><option value="active">सक्रिय</option><option value="closed">बंद</option><option value="recycled">Recycle</option><option value="converted">Converted</option><option value="no-account">खाते नाही</option></select></label>
+  <label>खाते प्रकार <select id="dash-type"><option value="all">सर्व</option><option value="loan">कर्ज</option><option value="udhaari">उधारी</option></select></label>
+  <label>व्याज वसुली <select id="dash-payment"><option value="all">सर्व</option><option value="full">पूर्ण</option><option value="partial">अंशतः</option><option value="pending">बाकी</option><option value="unassessed">नोंदवलेले नाही</option><option value="zero-interest">शून्य व्याज</option><option value="resolved-noncash">Noncash resolved</option></select></label>
+  <label>सूचना <select id="dash-alert"><option value="all">सर्व</option><option value="overdue">मुदत उलटली</option><option value="today">आज</option><option value="tomorrow">उद्या</option><option value="past-dues">मागील व्याज बाकी</option><option value="unassessed">व्याज नोंद बाकी</option></select></label>
+  <label>क्रमवारी <select id="dash-sort"><option value="name">नाव</option><option value="principal-desc">जास्त मुद्दल</option><option value="due-desc">जास्त व्याज बाकी</option><option value="overdue-desc">जास्त overdue</option></select></label>
+  <button id="dash-reset-filter" type="button">Filters reset</button>
+ </div>
+ <details><summary>Dashboard Widgets बदल / लपवा / क्रमवारी</summary><div id="widget-options"></div><button id="widget-reset" type="button">Widgets reset</button></details>
+ <div id="dashboard-content" aria-live="polite"></div>
+</section>
+<div class="row"><h2>Reminder Centre</h2><button id="notice-toggle" type="button" aria-expanded="false" aria-controls="notice-centre">Reminder Centre दाखवा</button></div>
+<section id="notice-centre" hidden>
+ <p class="muted">नमुना IST वेळ. Offline queue; प्रत्यक्ष notification किंवा WhatsApp संदेश पाठवला जात नाही.</p>
+ <div class="toolbar"><label>नमुना वेळ <input id="notice-time" type="time" value="16:00"></label>
+ <label>Reminders <select id="notice-filter"><option value="all">सर्व</option><option value="due">वेळ झालेली</option><option value="upcoming">आगामी</option><option value="history">History</option></select></label>
+ <label>Message प्रकार <select id="message-type"><option value="all">सर्व</option><option value="promise">वायदा</option><option value="receipt">Receipt</option></select></label>
+ <label>Message स्थिती <select id="message-filter"><option value="all">सर्व</option><option value="pending">Pending</option><option value="confirmed">Manual confirmation</option></select></label></div>
+ <div id="notice-content" aria-live="polite"></div>
+</section>
+<section id="navigation-controls"><div class="toolbar"><label>Demo navigation mode <select id="nav-mode"><option value="classic">Classic</option><option value="advanced">Advanced</option><option value="business">Business</option></select></label><button id="nav-back" type="button">Back to dashboard</button></div><nav id="nav-bar" aria-label="Business navigation"></nav></section>
+<div id="activity-shortcuts" class="actions"><button id="new-profile-shortcut" type="button">New sample customer</button><button id="day-shortcut" type="button">Day ledger</button><button id="month-shortcut" type="button">Month ledger</button><button id="master-shortcut" type="button">Master report</button><button id="cashbook-shortcut" type="button">Cashbook review</button><button id="annual-shortcut" type="button">Annual analytics</button><button id="calculator-shortcut" type="button">Calculator</button><button id="smart-shortcut" type="button">Smart review</button><button id="intelligence-shortcut" type="button">Portfolio intelligence</button><button id="universal-search-shortcut" type="button">Universal search</button></div>
+<h2>ग्राहक खाते तपशील</h2><p class="muted">खाते तपशीलातील शिल्लक सध्याची आहे; Dashboard निवडलेल्या महिन्याच्या cutoff पर्यंतची आहे.</p>
+<div id="customer-toolbar" class="toolbar"><label>महिना <input id="month" type="month" value="2026-12"></label><label>ग्राहक शोध <input id="query" type="search" placeholder="मराठी / Roman / मोबाईल"></label><label>ग्राहक <select id="customer"></select></label></div>
+<div id="summary" class="metrics" aria-live="polite"></div>
+<nav id="tabs" aria-label="ग्राहकाचे पर्याय"></nav>
+<section id="panel" aria-live="polite"></section><p id="message" role="status"></p>
+</div></main><script type="module" src="./main.mjs"></script></body></html>

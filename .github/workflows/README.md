@@ -1,0 +1,1 @@
+Manual-only candidate verification workflow. No automatic runs on push or PR and no deployment. Owner reviews runner quota before dispatch. The workflow must exist on GitHub's default branch before manual dispatch becomes available; do not merge for that purpose without explicit approval. See docs/OWNER_TEST_CHECKLIST.md.

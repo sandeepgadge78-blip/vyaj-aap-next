@@ -1,0 +1,15 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {emi,lateFee} from '../../dist/finance/calculators.js';
+import {parseRate,parseRupees} from '../../dist/finance/core.js';
+const p=parseRupees,r=parseRate;
+test('due day clamps to leap and normal month end',()=>{assert.deepEqual(lateFee('2024-02',31,'2024-03-02',100n,false,false),{dueDate:'2024-02-29',daysLate:2,fee:200n});assert.equal(lateFee('2025-02',31,'2025-03-01',100n,false,false).fee,100n);});
+test('due day and earlier dates have zero penalty',()=>{for(const d of ['2026-12-09','2026-12-10'])assert.equal(lateFee('2026-12',10,d,100n,false,false).fee,0n);});
+test('paid closed and disabled fee',()=>{for(const [day,fee,paid,closed] of [[10,100n,true,false],[10,100n,false,true],[0,100n,false,false],[10,0n,false,false]])assert.equal(lateFee('2026-12',day,'2027-01-01',fee,paid,closed).fee,0n);});
+test('invalid fee inputs fail closed',()=>{for(const [m,d,as,f] of [['2026-13',1,'2027-01-01',1n],['2026-12',32,'2027-01-01',1n],['2026-12',1.5,'2027-01-01',1n],['2026-12',1,'2026-02-30',1n],['2026-12',1,'2027-01-01',-1n]])assert.throws(()=>lateFee(m,d,as,f,false,false));assert.throws(()=>lateFee('2026-12',1,'2027-01-01',10n**24n-1n,false,false));});
+test('flat EMI exact example',()=>{const x=emi(p('120000'),r('1'),12,'flat');assert.equal(x.nominal,p('11200'));assert.equal(x.totalInterest,p('14400'));assert.equal(x.totalPayable,p('134400'));});
+test('reducing EMI exact two-period example',()=>{const x=emi(11000n,r('10'),2,'reducing');assert.equal(x.nominal,6338n);assert.deepEqual(x.schedule.map(x=>[x.payment,x.interest,x.principal,x.balance]),[[6338n,1100n,5238n,5762n],[6338n,576n,5762n,0n]]);});
+test('zero rate and one paisa over 360 months',()=>{const x=emi(1n,0n,360,'reducing');assert.equal(x.totalPayable,1n);assert.equal(x.totalInterest,0n);assert.equal(x.schedule.length,360);});
+test('EMI rejects invalid tenure or amount',()=>{for(const n of [0,-1,361,1.1,Infinity,NaN])assert.throws(()=>emi(100n,1n,n,'flat'));assert.throws(()=>emi(0n,1n,1,'flat'));assert.throws(()=>emi(100n,-1n,1,'flat'));assert.throws(()=>emi(100n,1n,1,'x'));});
+test('schedule immutability and totals',()=>{const x=emi(p('100000'),r('0.75'),120,'reducing');assert.throws(()=>x.schedule.pop());assert.throws(()=>x.schedule[0].balance=0n);assert.equal(x.schedule.at(-1).balance,0n);});
+test('160 EMI combinations conserve every paisa',()=>{for(const P of ['0.01','1','17.23','99999.99'])for(const rate of ['0','0.0001','1.25','5'])for(const n of [1,2,12,120,360])for(const method of ['flat','reducing']){const x=emi(p(P),r(rate),n,method);let b=p(P),i=0n,t=0n;for(const row of x.schedule){assert.ok(row.principal>=0n&&row.interest>=0n);assert.equal(row.payment,row.principal+row.interest);b-=row.principal;assert.ok(b>=0n);assert.equal(row.balance,b);i+=row.interest;t+=row.payment;}assert.equal(b,0n);assert.equal(i,x.totalInterest);assert.equal(t,x.totalPayable);}});
