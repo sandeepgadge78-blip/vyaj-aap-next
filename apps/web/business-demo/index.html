@@ -1,8 +1,9 @@
 <!doctype html>
 <html lang="mr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>VYAJ INFINITY X — Customer 360 Demo</title><link rel="stylesheet" href="./style.css"></head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; worker-src 'self'; manifest-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#101725"><link rel="manifest" href="./manifest.webmanifest"><title>VYAJ INFINITY X — Customer 360 Demo</title><link rel="stylesheet" href="./style.css"></head>
 <body><main>
+<section class="card" aria-label="Offline application shell"><p id="offline-shell-status" role="status">Offline app shell not installed. Synthetic workspace only.</p><button id="offline-shell-install" type="button">Prepare offline app shell</button></section>
 <section id="secure-shell" hidden>
  <h1>VYAJ INFINITY X — Encrypted synthetic workspace</h1>
  <p class="warning">For synthetic records only. No real Firebase login or device keystore. PIN verifier is tab-local; use a separate random 64-character hex data key and retain the last confirmed head externally. Do not enter real customer data.</p>

@@ -90,6 +90,9 @@ export class BusinessSession {
    this.#gate.consumeCritical(this.#session,permit,'export',digest);
   });
  }
+ async reviewArchive(file,secret){
+  return this.#run(async epoch=>{this.#guard(epoch);const result=await this.#service.reviewArchive(this.#anchor,file,secret);this.#guard(epoch);return result;});
+ }
  async recoveryDiagnostics(){
   return this.#run(async epoch=>{
    this.#guard(epoch);

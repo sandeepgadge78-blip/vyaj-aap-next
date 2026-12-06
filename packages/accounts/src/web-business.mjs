@@ -1,3 +1,4 @@
+import {reviewBusinessArchive} from '../../sync/src/business-review.mjs';
 import {masterXlsx,activityXlsx,annualXlsx,cashbookXlsx} from './report-xlsx.mjs';
 import {reconcileBank} from './bank-reconciliation.mjs';
 import {portfolioReview,reviewPaymentDraft,universalSearch} from '../../intelligence/src/readonly-tools.mjs';
@@ -180,6 +181,13 @@ export async function openWebBusiness({name,owner,key,gate,session}){
         const digest=await archiveApproval('export',name,owner,stream,fingerprint);guard();
         return Object.freeze({digest,fingerprint,revision:payload.log.length,pending:payload.log.length-payload.headRevision,
           download(permit){guard();gate.consumeCritical(session,permit,'export',digest);return file;}});
+      },
+      async reviewArchive(anchor,file,secret){
+        guard();const state=await service.read(anchor);guard();
+        const {payload,fingerprint}=await openArchive(file,secret,owner,stream);guard();
+        const {all}=checkedArchive(payload,owner,restore);
+        const result=reviewBusinessArchive(restore(state.log),all,payload.headRevision,payload.status);guard();
+        return Object.freeze({...result,fingerprint});
       },
       async previewRestore(file,secret){
         guard();const {payload,fingerprint}=await openArchive(file,secret,owner,stream);guard();

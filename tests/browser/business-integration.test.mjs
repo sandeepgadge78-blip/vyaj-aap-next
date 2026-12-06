@@ -40,7 +40,7 @@ async function open(f,suffix='a',bytes=f.data.bytes,wallClockTest=false){
    customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
    correction:(anchor,id)=>service.correctionPreview(anchor,id),
    settlement:(anchor,id)=>service.settlement(anchor,id,"2026-12-05"),receipt:(anchor,id)=>service.receipt(anchor,id),
-   recoveryDiagnostics:anchor=>service.recoveryDiagnostics(anchor),portfolioReview:(anchor,asOf,options)=>service.portfolioReview(anchor,asOf,options),smartDraft:(anchor,source,input)=>service.smartDraft(anchor,source,input),guardianQuality:(anchor,asOf)=>service.guardianQuality(anchor,asOf),guardianAudit:anchor=>service.guardianAudit(anchor),guardianCompare:(anchor,from,to)=>service.guardianCompare(anchor,from,to),
+   reviewArchive:(anchor,bytes,secret)=>service.reviewArchive(anchor,new Blob([Uint8Array.from(bytes)]),secret),recoveryDiagnostics:anchor=>service.recoveryDiagnostics(anchor),portfolioReview:(anchor,asOf,options)=>service.portfolioReview(anchor,asOf,options),smartDraft:(anchor,source,input)=>service.smartDraft(anchor,source,input),guardianQuality:(anchor,asOf)=>service.guardianQuality(anchor,asOf),guardianAudit:anchor=>service.guardianAudit(anchor),guardianCompare:(anchor,from,to)=>service.guardianCompare(anchor,from,to),
    dashboard:(anchor,filters)=>service.dashboard(anchor,filters),
    notices:(anchor,filters)=>service.notificationCentre(anchor,filters),messages:(anchor,filters)=>service.messageQueue(anchor,filters),dailyClosing:(anchor,date)=>service.dailyClosing(anchor,date),
    recover:async (anchor,approved)=>service.resumeRecovery(anchor,approved?await permit('restore',anchor):{}),
@@ -291,4 +291,37 @@ test('intelligence and independent diagnostics respect trusted head and lock, no
  const draft=await f.call(p,'smartDraft',r.anchor,'sms','INR 500 credited UPI');assert.equal(draft.data.amount,50000n);assert.equal(draft.data.canPost,false);assert.equal(draft.revision,r.revision);
  await assert.rejects(f.call(p,'portfolioReview',i.anchor,date,{}),/ANCHOR_CONFLICT/);
  await f.call(p,'lock');await assert.rejects(f.call(p,'smartDraft',r.anchor,'sms','INR 1'),/SESSION_DENIED|APP_LOCKED/);
+});
+test('encrypted archive dry run detects older, matching, ahead and divergent prefixes without mutation',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),secret='a4'.repeat(32);
+ const empty=await f.call(p,'export',secret,i.anchor),r=await f.call(p,'commit',[profile,loan],0n,i.anchor),full=await f.call(p,'export',secret,r.anchor);
+ const older=await f.call(p,'reviewArchive',r.anchor,empty,secret);assert.equal(older.relationship,'older-prefix');assert.equal(older.current.principal,6500000n);assert.equal(older.archive.principal,0n);assert.equal(older.mayOverwrite,false);
+ const match=await f.call(p,'reviewArchive',r.anchor,full,secret);assert.equal(match.relationship,'matching');assert.equal(match.archive.cashNet,-6500000n);assert.equal(match.archiveConfirmed,2);assert.equal(match.mayAcknowledge,false);
+ const q=await open(f,'comparison');const j=await f.call(q,'initialize');
+ assert.equal((await f.call(q,'reviewArchive',j.anchor,full,secret)).relationship,'archive-ahead');
+ const altered={...profile,event:{...profile.event,profile:{...profile.event.profile,name:'different synthetic customer'}}};
+ const s=await f.call(q,'commit',[altered],0n,j.anchor);assert.equal((await f.call(q,'reviewArchive',s.anchor,full,secret)).relationship,'conflict');
+ await assert.rejects(f.call(p,'reviewArchive',r.anchor,full,'f0'.repeat(32)));
+ await assert.rejects(f.call(p,'reviewArchive',i.anchor,full,secret),/ANCHOR_CONFLICT/);
+ assert.equal((await f.call(p,'customer',r.anchor)).data.accounts[0].principal,6500000n);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'reviewArchive',r.anchor,full,secret),/SESSION_DENIED|APP_LOCKED/);
+});
+test('Firebase owner gateway composition revokes actual IndexedDB business session on identity event',async t=>{
+ const f=await fixture(t),p=await f.page();
+ const result=await p.evaluate(async({name,bytes,profile})=>{
+  const {createFirebaseBusinessSession}=await import('/packages/accounts/src/firebase-business-session.mjs');
+  const project='vyaj-infinity-x-demo',now=1800000000000;
+  const user={uid:'demo',emailVerified:true,isAnonymous:false},auth={app:{options:{projectId:project}},currentUser:user};
+  const claims={aud:project,iss:'https://securetoken.google.com/'+project,sub:'demo',email_verified:true,iat:now/1000,auth_time:now/1000,exp:now/1000+3600,firebase:{sign_in_provider:'password'}};
+  let observer,clears=0,unsubscribed=0;
+  const sdk={onIdTokenChanged(_a,cb){observer=cb;return()=>unsubscribed++;},getIdTokenResult:async()=>({claims,signInProvider:'password'}),signInWithEmailAndPassword:async()=>{},signInWithPopup:async()=>{},GoogleAuthProvider:class{},signOut:async()=>{}};
+  const controller=createFirebaseBusinessSession({auth,sdk,owner:'demo',name,verifyPin:async pin=>pin==='123456',clock:()=>now,idleClock:()=>0,onClear:()=>clears++});
+  observer(user);const key=await crypto.subtle.importKey('raw',Uint8Array.from(bytes),'AES-GCM',false,['encrypt','decrypt']);
+  const {session}=controller,initial=await session.activate({pin:'123456',key,mode:'initialize'});
+  const committed=await session.commit([profile],initial.revision);
+  const before=clears;observer(user);const cleared=clears>before,locked=!session.tick();
+  let denied=false;try{await session.commit([profile],committed.revision);}catch(e){denied=e.message==='SHELL_LOCKED';}
+  controller.dispose();return {revision:String(committed.revision),cleared,locked,denied,unsubscribed};
+ },{name:'vyaj-demo-business-'+f.data.name.slice(10)+'-firebase',bytes:f.data.bytes,profile});
+ assert.deepEqual(result,{revision:'1',cleared:true,locked:true,denied:true,unsubscribed:1});
 });

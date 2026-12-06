@@ -826,6 +826,18 @@ if(secureMode){
   const getSecret=()=>{const key=secret.value;secret.value='';return key;};
   const run=fn=>action(async()=>{await fn();if(secureActive)await showVault();});
   const vbutton=(label,fn)=>{const x=el('button',label);x.type='button';x.addEventListener('click',run(fn));return x;};
+  const candidate=field(box,'Compare encrypted archive (read-only)','file',''),comparison=el('div');
+  candidate.accept='.vyaj,.vyajbkp,application/octet-stream';
+  candidate.addEventListener('change',()=>comparison.replaceChildren());
+  const compare=el('button','Review archive / sync conflict');compare.type='button';
+  compare.addEventListener('click',action(async()=>{
+   comparison.replaceChildren();if(!candidate.files[0])throw Error('ARCHIVE_REQUIRED');
+   const file=candidate.files[0],result=await shell.reviewArchive(file,getSecret());
+   if(!secureActive||!box.isConnected)return;
+   const lines=['Relationship: '+result.relationship,'Matching prefix events '+result.shared,'Archive confirmed/pending '+result.archiveConfirmed+' / '+result.archivePending,'Source provenance not verified. Neither ledger nor queue is changed. No automatic merge or overwrite.'];
+   for(const [label,v] of [['Current',result.current],['Archive',result.archive]])lines.push(label+' revision '+v.revision+' · accounts '+v.accounts+' · customers '+v.customers+' · principal '+rupees(v.principal)+' · due '+rupees(v.due)+' · wallet '+rupees(v.wallet)+' · udhaari '+rupees(v.udhaari)+' · cash net '+rupees(v.cashNet)+' · balanced journal '+(v.balanced?'yes':'no'));
+   comparison.append(card('Archive reconciliation',lines));candidate.value='';status('Read-only archive review completed.');
+  }));box.append(compare,comparison);
   const days=field(box,'Snooze weekly reminder','','1',[['1','1 day'],['3','3 days'],['7','7 days']]);
   box.append(vbutton('Snooze weekly reminder',async()=>{await shell.snoozeBackupReminder(Number(days.value));status('Reminder snoozed; no backup data changed.');}));
   box.append(vbutton('Start 5-hour backup',async()=>{const result=await shell.scheduleBackup(getSecret(),criticalPin,()=>status('Backup stopped; verify head and recovery key.'));status('Backup '+result.status+'; next check '+new Date(result.next).toISOString());}),
@@ -853,3 +865,17 @@ if(secureMode){
  $('secure-backups').addEventListener('click',action(showVault));
  clearWorkspace();
 }else customerList();
+
+
+// Only an explicit user action installs the static shell. Financial records never enter CacheStorage.
+$('offline-shell-install').addEventListener('click',async()=>{
+ const btn=$('offline-shell-install'),status=$('offline-shell-status');btn.disabled=true;
+ try{
+  if(!('serviceWorker' in navigator)||!window.isSecureContext)throw Error('OFFLINE_SHELL_UNAVAILABLE');
+  const reg=await navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'});
+  const active=()=>{status.textContent=reg.waiting?'Verified update waiting. Lock and close every app window before reopening. No automatic update.':reg.active?'Offline static shell prepared. Next navigation uses verified build; data still requires verified unlock.':'Checking static shell assets…';};
+  const observe=w=>w?.addEventListener('statechange',()=>{if(w.state==='redundant'&&!reg.active)status.textContent='Offline shell installation failed; keep existing data and retry when connected.';else active();});
+  observe(reg.installing);reg.addEventListener('updatefound',()=>observe(reg.installing));active();
+ }catch{status.textContent='Offline shell unavailable. No data changed.';}finally{btn.disabled=false;}
+});
+if('serviceWorker' in navigator)navigator.serviceWorker.getRegistration('./').then(reg=>{if(reg?.active)$('offline-shell-status').textContent=reg.waiting?'Verified update waiting. Lock and close every app window before reopening.':'Offline static shell prepared. Encrypted data still requires verified unlock.';}).catch(()=>{});
