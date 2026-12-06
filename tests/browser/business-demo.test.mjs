@@ -240,6 +240,10 @@ test('Phase 06 secure UI reuses ledger forms, commits before display, PIN and lo
  await login('initialize');await page.locator('#secure-controls').waitFor();const empty=await page.locator('#secure-head').inputValue();assert.match(empty,/^[a-f0-9]{64}$/);
  await page.locator('#secure-seed').click();await page.locator('#summary .metric').first().waitFor();
  const seed=await page.locator('#secure-head').inputValue();assert.notEqual(seed,empty);
+ await page.locator('#guardian-toggle').click();await page.locator('#guardian').getByRole('button',{name:'Tests & queue'}).click();
+ await page.getByRole('button',{name:'Inspect local recovery queue'}).click();await page.getByText(/Local recovery: confirmed.*pending events 0/).waitFor({state:'attached'});
+ await page.locator('#guardian-toggle').click();
+
  await page.getByRole('button',{name:'वायदे / संपर्क'}).click();await page.getByRole('button',{name:'+3 दिवस'}).click();
  await page.getByText('वायदा 2026-12-11',{exact:true}).waitFor({state:'attached'});const changed=await page.locator('#secure-head').inputValue();assert.notEqual(changed,seed);
  await page.locator('#secure-lock').click();assert(!await page.locator('#business-content').isVisible());assert.equal(await page.locator('#summary').textContent(),'');assert.equal(await page.locator('#secure-key').inputValue(),'');
@@ -342,4 +346,21 @@ test('Phase 08 multi-group A4 report includes each account exactly once and gran
  assert.match(await page.locator('.master-groups').textContent(),/Grand total/);
  const pdf=await page.pdf({preferCSSPageSize:true}),boxes=[...pdf.toString('latin1').matchAll(/\/MediaBox\s*\[0 0 ([\d.]+) ([\d.]+)\]/g)];
  assert.equal(boxes.length,3);assert(boxes.every(b=>Math.abs(Number(b[1])-595)<3&&Math.abs(Number(b[2])-842)<3));
+});
+test('smart review, exact portfolio scenario and redacted Guardian are read-only and clear on privacy',async t=>{
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(url);
+ const before=await page.locator('#summary').textContent();
+ await page.locator('#smart-shortcut').click();const smart=page.locator('[data-smart-tools]');await smart.getByLabel('Draft source').selectOption('sms');await smart.getByLabel('Draft text').fill('INR 123.45 credited UPI');await smart.getByRole('button',{name:'Review smart draft'}).click();assert.match(await smart.textContent(),/123\.45/);assert.match(await smart.textContent(),/not proof of payment/);
+ await smart.getByLabel('Select verified account').selectOption('L1');
+ await smart.getByRole('button',{name:'Open verified entry form'}).click();assert.equal(await page.locator('[data-finance-editor]').count(),0);
+ await smart.getByLabel('I verified receipt, date, account and checked for duplicate').check();
+ await smart.getByRole('button',{name:'Open verified entry form'}).click();const entry=page.locator('[data-finance-editor]');assert.equal(await entry.getByLabel('Entry amount INR').inputValue(),'123.45');assert.equal(await entry.getByLabel('Entry medium').inputValue(),'upi');
+ assert.equal(await entry.getByRole('button',{name:'Confirm financial entry'}).count(),0);await entry.getByRole('button',{name:'Cancel financial entry'}).click();
+ await smart.getByRole('button',{name:'Review smart draft'}).click();
+ await smart.getByLabel('Draft text').evaluate(n=>{n.value='INR 100';n.dispatchEvent(new Event('input',{bubbles:true}));});assert.equal(await smart.locator('h3').allTextContents().then(v=>v.includes('Unverified draft')),false);
+ await page.locator('#intelligence-shortcut').click();const v=page.locator('[data-intelligence]');await v.getByLabel('Scenario recovery percent').fill('50');await v.getByRole('button',{name:'Review portfolio'}).click();assert.match(await v.textContent(),/Hypothetical amount ₹3000\.00/);
+ await page.locator('#universal-search-shortcut').click();const search=page.locator('[data-universal-search]');await search.getByLabel('Search all records').fill('L1');await search.getByRole('button',{name:'Search records'}).click();assert.match(await search.textContent(),/accounts · 1/);
+ await page.locator('#guardian-toggle').click();assert.match(await page.locator('#guardian').textContent(),/Independent posting balance check: PASS/);
+ assert.equal(await page.locator('#summary').textContent(),before);
+ await page.locator('#privacy').click();assert.equal(await page.locator('[data-smart-tools],[data-intelligence],[data-universal-search]').count(),0);assert.equal(await page.locator('#guardian').textContent(),'');assert.deepEqual(errors,[]);
 });

@@ -41,3 +41,33 @@ export function guardianCompare(b,baseline,asOf){
  const before=snapshot(b,baseline),after=snapshot(b,asOf);
  return Object.freeze({before,after,delta:Object.freeze(Object.fromEntries(['revision','principal','due','wallet','udhaari','cashNet'].map(k=>[k,after[k]-before[k]])))});
 }
+
+// Independent raw posting aggregation (not accountingReport or finance.reconcile).
+// Redacted counts only; matching phone is not proof of duplicate identity.
+export function guardianQuality(b,asOf){
+ calendarDay(asOf);const view=b.viewAt(asOf),balances=new Map(),expected=new Map(),ids=new Set(),phones=new Map();
+ let invalidEntries=0;
+ for(const e of view.entries()){
+  let credit=0n,debit=0n,invalid=ids.has(e.id)||e.postings.length<2||e.postings.length>32;ids.add(e.id);const seen=new Set();
+  for(const p of e.postings){
+   if(seen.has(p.account))invalid=true;seen.add(p.account);
+   if(p.debit<0n||p.credit<0n||p.debit>0n&&p.credit>0n||p.debit===0n&&p.credit===0n)invalid=true;
+   credit+=p.credit;debit+=p.debit;balances.set(p.account,(balances.get(p.account)??0n)+p.debit-p.credit);
+  }
+  if(invalid||credit!==debit)invalidEntries++;
+ }
+ for(const a of view.accounts(asOf.slice(0,7))){
+  if(a.type==='loan'){expected.set('L:'+a.id+':principal',a.principal);expected.set('L:'+a.id+':interest',a.due);expected.set('L:'+a.id+':wallet',-a.wallet);}
+  else expected.set('ud:'+a.id,a.principal);
+ }
+ let mismatches=0,unmapped=0;
+ for(const [key,value] of expected)if((balances.get(key)??0n)!==value)mismatches++;
+ for(const key of balances.keys())if((key.startsWith('L:')||key.startsWith('ud:'))&&!expected.has(key))unmapped++;
+ let missingPhones=0;
+ for(const p of view.profiles({})){
+  const phone=p.mobile.replace(/[^0-9]/g,'');if(!phone){missingPhones++;continue;}
+  phones.set(phone,(phones.get(phone)??0)+1);
+ }
+ return Object.freeze({asOf,revision:view.revision,ok:invalidEntries===0&&mismatches===0&&unmapped===0,checkedEntries:ids.size,checkedBalances:expected.size,invalidEntries,mismatches,unmapped,
+  missingPhones,sharedPhoneGroups:[...phones.values()].filter(n=>n>1).length});
+}

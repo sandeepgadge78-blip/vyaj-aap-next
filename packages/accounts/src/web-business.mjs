@@ -1,6 +1,7 @@
 import {masterXlsx,activityXlsx,annualXlsx,cashbookXlsx} from './report-xlsx.mjs';
 import {reconcileBank} from './bank-reconciliation.mjs';
-import {guardianAudit,guardianCompare} from '../../guardian/src/diagnostics.mjs';
+import {portfolioReview,reviewPaymentDraft,universalSearch} from '../../intelligence/src/readonly-tools.mjs';
+import {guardianAudit,guardianCompare,guardianQuality} from '../../guardian/src/diagnostics.mjs';
 import {masterMonthlyReport,masterMonthlyCsv,scopedMonthlyReport,annualJournalReport} from './master-report.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft} from './document-workflows.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary} from './notifications.mjs';
@@ -143,6 +144,17 @@ export async function openWebBusiness({name,owner,key,gate,session}){
       notificationCentre:(a,filters)=>read(a,b=>notificationCentre(b,filters)),
       messageQueue:(a,filters)=>read(a,b=>messageQueue(b,filters)),
       dailyClosing:(a,date)=>read(a,b=>dailyClosingSummary(b,date)),
+      async recoveryDiagnostics(expectedAnchor){
+        guard();if(typeof expectedAnchor!=='string'||! /^[a-f0-9]{64}$/.test(expectedAnchor))throw Error('ANCHOR_REQUIRED');
+        const {status,head,pending}=await service.inspectRecovery();guard();
+        if(!head||head.anchor!==expectedAnchor)throw Error('ANCHOR_CONFLICT');
+        const pendingEvents=pending?pending.revision-head.revision:0;
+        return Object.freeze({status,confirmedRevision:head.revision,pendingEvents,cloudSyncVerified:false});
+      },
+      universalSearch:(a,asOf,query)=>read(a,b=>universalSearch(b,asOf,query)),
+      portfolioReview:(a,asOf,options)=>read(a,b=>portfolioReview(b,asOf,options)),
+      smartDraft:(a,source,input)=>read(a,()=>reviewPaymentDraft(source,input)),
+      guardianQuality:(a,asOf)=>read(a,b=>guardianQuality(b,asOf)),
       guardianAudit:a=>read(a,b=>guardianAudit(b,owner)),
       guardianCompare:(a,baseline,asOf)=>read(a,b=>guardianCompare(b,baseline,asOf)),
       dashboard:(a,filters)=>read(a,b=>dashboardView(b,filters)),

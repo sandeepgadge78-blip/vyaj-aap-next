@@ -40,7 +40,7 @@ async function open(f,suffix='a',bytes=f.data.bytes,wallClockTest=false){
    customer:(anchor)=>service.customer360(anchor,'c','2026-12'),day:(anchor)=>service.day(anchor,'2026-12-05'),
    correction:(anchor,id)=>service.correctionPreview(anchor,id),
    settlement:(anchor,id)=>service.settlement(anchor,id,"2026-12-05"),receipt:(anchor,id)=>service.receipt(anchor,id),
-   guardianAudit:anchor=>service.guardianAudit(anchor),guardianCompare:(anchor,from,to)=>service.guardianCompare(anchor,from,to),
+   recoveryDiagnostics:anchor=>service.recoveryDiagnostics(anchor),portfolioReview:(anchor,asOf,options)=>service.portfolioReview(anchor,asOf,options),smartDraft:(anchor,source,input)=>service.smartDraft(anchor,source,input),guardianQuality:(anchor,asOf)=>service.guardianQuality(anchor,asOf),guardianAudit:anchor=>service.guardianAudit(anchor),guardianCompare:(anchor,from,to)=>service.guardianCompare(anchor,from,to),
    dashboard:(anchor,filters)=>service.dashboard(anchor,filters),
    notices:(anchor,filters)=>service.notificationCentre(anchor,filters),messages:(anchor,filters)=>service.messageQueue(anchor,filters),dailyClosing:(anchor,date)=>service.dailyClosing(anchor,date),
    recover:async (anchor,approved)=>service.resumeRecovery(anchor,approved?await permit('restore',anchor):{}),
@@ -281,4 +281,14 @@ test('Phase 08 owner-bound XLSX export requires PIN, bank review is read-only an
  const monthProof=await f.call(p,'reviewBackup',entry.time,secret,archive,archive,'2026-12');
  assert(monthProof.monthEnd&&monthProof.monthLocked);assert(!monthProof.exactHead&&!monthProof.cleanupEligible);
  await f.call(p,'lock');await assert.rejects(f.call(p,'reviewBackup',entry.time,secret,archive,null,entry.businessDate.slice(0,7)),/SESSION_DENIED|APP_LOCKED/);
+});
+test('intelligence and independent diagnostics respect trusted head and lock, no writes',async t=>{
+ const f=await fixture(t),p=await open(f),i=await f.call(p,'initialize'),r=await f.call(p,'commit',[profile,loan],0n,i.anchor);
+ const v=await f.call(p,'portfolioReview',r.anchor,date,{scenarioPercent:50});assert.equal(v.data.loanPrincipal,6500000n);assert.equal(v.data.scenarioAmount,0n);
+ assert((await f.call(p,'guardianQuality',r.anchor,date)).data.ok);
+ const recovery=await f.call(p,'recoveryDiagnostics',r.anchor);assert.deepEqual(recovery,{status:'confirmed',confirmedRevision:2,pendingEvents:0,cloudSyncVerified:false});
+ await assert.rejects(f.call(p,'recoveryDiagnostics',i.anchor),/ANCHOR_CONFLICT/);
+ const draft=await f.call(p,'smartDraft',r.anchor,'sms','INR 500 credited UPI');assert.equal(draft.data.amount,50000n);assert.equal(draft.data.canPost,false);assert.equal(draft.revision,r.revision);
+ await assert.rejects(f.call(p,'portfolioReview',i.anchor,date,{}),/ANCHOR_CONFLICT/);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'smartDraft',r.anchor,'sms','INR 1'),/SESSION_DENIED|APP_LOCKED/);
 });

@@ -4,7 +4,8 @@ import {AppLockController} from './packages/security/src/app-lock.mjs';
 import {createDemoPinVerifier} from './packages/security/src/demo-pin-verifier.mjs';
 import {createBackupRecoveryKey} from './packages/backup/src/browser-archive.mjs';
 import {loadDemoPreferences,saveDemoPreferences,presentationPreferences} from './packages/accounts/src/preferences.mjs';
-import {guardianAudit,guardianCompare} from './packages/guardian/src/diagnostics.mjs';
+import {portfolioReview,reviewDraftBatch,draftCandidates,universalSearch,startLocalSpeech} from './packages/intelligence/src/readonly-tools.mjs';
+import {guardianAudit,guardianCompare,guardianQuality} from './packages/guardian/src/diagnostics.mjs';
 import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells,masterPages,scopedMonthlyReport,annualJournalReport} from './packages/accounts/src/master-report.mjs';
 import {masterXlsx,activityXlsx,annualXlsx,cashbookXlsx} from './packages/accounts/src/report-xlsx.mjs';
 import {parseStatement,reconcileBank} from './packages/accounts/src/bank-reconciliation.mjs';
@@ -353,12 +354,12 @@ function promiseEditor(v,p=null){
  const acct=field(n,'Promise account','',options[0][0],options),due=field(n,'Promise due date','date',p?.dueDate??date),note=field(n,'Promise note','textarea',p?.note??'');note.maxLength=4000;
  n.append(button('Save sample promise',async ()=>{const id=newId();await commit([{...base(id,p?'promise-edit':'promise-create'),promise:p?.id??'promise-'+id,account:acct.value,dueDate:due.value,note:note.value}],rev);render();}),button('Cancel promise edit',()=>n.remove()));$('panel').append(n);
 }
-function financeEditor(account){
+function financeEditor(account,draft=null){
  $('panel').querySelector('[data-finance-editor]')?.remove();
  const a=b.account(account.id,date.slice(0,7));if(a.status!=='active')throw new Error('BUSINESS_ACCOUNT_INACTIVE');
  const rev=b.revision,n=card('Sample financial entry '+a.id,['Preview validates a detached ledger; nothing posts before confirmation. Actual cash movement must be explicitly selected.']);n.dataset.financeEditor=a.id;
  const opts=a.type==='loan'?[['payment','Payment / principal return'],['deposit','Wallet deposit'],['apply','Apply wallet — noncash'],['disburse','Principal add'],['assess','Assess current month'],['compound','Capitalise eligible prior dues — noncash']]:[['topup','Udhaari topup'],['repay','Udhaari repayment']];
- const kind=field(n,'Financial action','',opts[0][0],opts),amount=field(n,'Entry amount INR','text',''),medium=field(n,'Entry medium','','cash',[['cash','Cash'],['upi','UPI'],['bank','Bank']]),
+ const kind=field(n,'Financial action','',draft&&a.type==='udhaari'?'repay':opts[0][0],opts),amount=field(n,'Entry amount INR','text',draft?formatPaise(draft.amount):''),medium=field(n,'Entry medium','',draft?.medium??(draft?'':'cash'),[...(draft?[['','Select verified medium']]:[]),['cash','Cash'],['upi','UPI'],['bank','Bank']]),
  principal=field(n,'Principal allocation INR','text','0'),advance=field(n,'Advance allocation INR','text','0'),effective=field(n,'Effective month for principal movement','month','2027-01');
  const allocation=el('div'),dues=[];
  if(a.type==='loan'){
@@ -544,6 +545,79 @@ function renderSettings(){
  box.append(profileBox,card('Feature manager',['Mode prioritizes shortcuts; all options remain available. Dashboard widgets can be managed individually. Security and accounting controls cannot be disabled.']),card('Pending configuration',['Default start route, business rate, opening balances, external bank reconciliation and automatic cashbook policy remain pending.']));
  n.append(box);
 }
+function smartTools(customer){
+ const n=card('Smart draft review',['Paste synthetic Marathi/English device dictation, OCR transcription, bank SMS or a UPI request URI. Nothing is sent, stored or posted. On-device speech only where a local model already exists; OCR transcription requires device OCR. No payment verification.']);
+ n.dataset.smartTools='true';
+ const source=field(n,'Draft source','','voice',[['voice','Voice transcription'],['ocr','OCR transcription'],['sms','Bank SMS'],['upi','UPI request URI']]),input=field(n,'Draft text','textarea',''),out=el('div');input.maxLength=4000;
+ const clear=()=>out.replaceChildren();source.addEventListener('change',clear);input.addEventListener('input',clear);
+ const lang=field(n,'Local voice language','','mr-IN',[['mr-IN','Marathi'],['en-IN','English']]),micStatus=el('p','Local voice is optional; paste or device keyboard dictation always works.');
+ let cancel=null,cleanup=null,generation=0;
+ const stop=()=>{generation++;const end=cancel;cancel=null;end?.();cleanup?.();cleanup=null;};
+ source.addEventListener('change',stop);lang.addEventListener('change',stop);input.addEventListener('input',stop);
+ const mic=button('Start local voice only',async()=>{
+  stop();const session=++generation,active=()=>session===generation&&n.isConnected&&!privateMode&&document.visibilityState==='visible'&&source.value==='voice'&&(!secureMode||secureActive);
+  if(!active())throw Error('SMART_SELECT_VOICE');
+  const observer=new MutationObserver(()=>{if(!active())stop();});
+  const onHidden=()=>{if(!active())stop();};
+  observer.observe($('panel'),{childList:true,subtree:true});document.addEventListener('visibilitychange',onHidden);
+  cleanup=()=>{observer.disconnect();document.removeEventListener('visibilitychange',onHidden);};
+  micStatus.textContent='Checking installed local language model…';
+  try{
+   const abort=await startLocalSpeech(window.SpeechRecognition??window.webkitSpeechRecognition,lang.value,{active,onText:value=>{if(active()){input.value=value;clear();dirty=true;}},onEnd:reason=>{if(session!==generation)return;if(active())micStatus.textContent='Local voice '+reason;cleanup?.();cleanup=null;}});
+   if(active())cancel=abort;else abort();
+  }catch{if(session===generation){if(active())micStatus.textContent='Local recognition unavailable. Use Marathi/English paste or device keyboard dictation.';stop();}}
+ });
+ n.append(mic,button('Stop local voice',()=>{stop();micStatus.textContent='Local voice stopped.';}),micStatus);
+
+ n.append(button('Review smart draft',()=>{
+  clear();const rev=b.revision;
+  for(const {raw,draft:d} of reviewDraftBatch(source.value,input.value)){
+  const item=card('Unverified draft',[d.request?'Payment request only — NOT received':'Unverified text — not proof of payment','Amount '+rupees(d.amount),'Direction '+d.direction,'Medium '+(d.medium??'Unknown'),'Date '+(d.date??'Unknown'),'Reference '+(d.reference??'Unknown'),'Verify independently, then use the normal financial entry form and explicit allocation.']);
+  if(!d.request&&d.direction!=='outgoing'&&d.amount!==null&&(!d.date||d.date===date)){
+   const accts=draftCandidates(b,date,raw,customer),choices=accts.map(a=>[a.id,(a.matched?'Candidate · ':'')+a.label]);
+   const pick=field(item,'Select verified account','','',[['','Choose account manually'],...choices]);
+   const verified=field(item,'I verified receipt, date, account and checked for duplicate','checkbox','');verified.checked=false;
+   item.append(button('Open verified entry form',()=>{
+    if(!verified.checked||!pick.value||!choices.some(([id])=>id===pick.value)||b.revision!==rev)throw Error('SMART_REVIEW_REQUIRED');
+    const account=b.account(pick.value,date.slice(0,7));
+    // Do not post and do not infer allocation; user must review and confirm in the existing financial form.
+    financeEditor(account,{amount:d.amount,medium:d.medium});item.remove();
+   }));
+  }
+  out.append(item);
+  }
+ }),out,button('Clear smart draft',()=>{stop();input.value='';clear();}),button('Close smart review',()=>{stop();n.remove();}));return n;
+}
+function universalSearchTools(){
+ const n=card('Universal search',['Read-only profiles, loan / udhaari accounts, cashbook and audit metadata. No raw documents.']),query=field(n,'Search all records','search',''),out=el('div');n.dataset.universalSearch='true';query.maxLength=200;
+ query.addEventListener('input',()=>out.replaceChildren());
+ n.append(button('Search records',()=>{
+  out.replaceChildren();if(!query.value.trim())return;const v=universalSearch(b,date,query.value);
+  for(const [kind,res] of Object.entries(v)){
+   const group=card(kind+' · '+res.total,res.total>res.rows.length?['Showing first '+res.rows.length+' matches']:[]);
+   for(const r of res.rows){
+    const item=card(r.name??r.note??r.id,[r.label??r.kind??r.classification??r.role??'',r.date??r.status??'',...(r.principal!==undefined?['Principal '+rupees(r.principal),'Due '+rupees(r.due)]:r.amount!==undefined?[rupees(r.amount),r.corrected?'Corrected':'Recorded']:[])]);
+    if(r.customer||r.role==='customer')item.append(button('Open customer record',()=>{$('query').value='';selected=r.customer??r.id;tab='ledger';customerList();$('customer').focus();}));
+    group.append(item);
+   }out.append(group);
+  }
+ }),out,button('Close universal search',()=>n.remove()));return n;
+}
+function intelligenceTools(customer){
+ const n=card('Portfolio intelligence',['Posted assessed-month ageing, explainable signals and a hypothetical recovery scenario. No credit score, due date assumption or guaranteed prediction.']);
+ n.dataset.intelligence='true';const asOf=field(n,'Review as of','date',date),horizon=field(n,'Promise horizon days','number','30'),pct=field(n,'Scenario recovery percent','number',''),out=el('div');
+ pct.min='0';pct.max='100';pct.step='1';horizon.min='1';horizon.max='90';horizon.step='1';
+ for(const x of [asOf,horizon,pct])x.addEventListener('input',()=>out.replaceChildren());
+ const refresh=()=>{
+  out.replaceChildren();if(asOf.value>date)throw Error('SMART_FUTURE');
+  const percent=pct.value===''?null:Number(pct.value),v=portfolioReview(b,asOf.value,{customer,scenarioPercent:percent,horizon:Number(horizon.value)});
+  out.append(card('Ageing and scenario',['Current month '+rupees(v.buckets.current),'Previous month '+rupees(v.buckets.one),'2–3 months '+rupees(v.buckets.twoToThree),'4+ months '+rupees(v.buckets.fourPlus),'Total assessed interest due '+rupees(v.due),'Udhaari outstanding '+rupees(v.udhaari),'Loan principal (not included in scenario) '+rupees(v.loanPrincipal),'Wallet (not netted) '+rupees(v.wallet),'Overdue promises '+v.overdue,'Promises within horizon '+v.upcoming,'Scenario base '+rupees(v.eligible),'Hypothetical amount '+rupees(v.scenarioAmount)]));
+  const health=v.health,pts=x=>x===null?'Unknown':String(x);
+  out.append(card('Business health — evidence only',['Collection '+pts(health.collection)+'/30','Past dues '+pts(health.pastDue)+'/25','Repayment risk '+pts(health.risk)+'/20','Promise discipline '+pts(health.promise)+'/15','Backup and cloud safety: not independently verified /10','Overall score not rated until all pillars are verified.']));
+  for(const r of v.rows)out.append(card(r.label,[r.type+' · '+rupees(r.principal),'Assessed due '+rupees(r.due),'Repayment risk indicator: '+r.risk+' ('+r.score+'/100)','Past assessed months '+r.pastMonths+' · full '+r.fullyPaid+' · partial '+r.partialPaid,'Observed repayment '+(r.repaymentPct===null?'Unknown':r.repaymentPct+'%'),...r.signals]));
+ };
+ n.append(button('Review portfolio',refresh),out,button('Close intelligence',()=>n.remove()));refresh();return n;
+}
 function renderGuardian(){
  const n=$('guardian');n.replaceChildren();n.hidden=privateMode||!guardianOpen;if(n.hidden)return;
  const box=card('Guardian — read-only demo',['No repair, rollback, retry or external actions.']);const nav=el('nav');
@@ -552,6 +626,8 @@ function renderGuardian(){
  if(guardianTab==='Audit'){
   let a;try{a=guardianAudit(b,owner);}catch{box.append(card('Ledger integrity',['FAIL: reconciliation or replay rejected. No repair was attempted.']));return;}
   box.append(card('Ledger integrity',[a.ok?'PASS: current reconciliation, balanced journal and replay':'FAIL: integrity checks', 'Revision '+a.revision+' · accounts '+a.accounts+' · journal entries '+a.journal.entries,'Debit '+rupees(a.journal.debit)+' / Credit '+rupees(a.journal.credit),...a.eventCounts.map(x=>x.kind+': '+x.count)]));
+  const q=guardianQuality(b,date),lines=['Independent posting balance check: '+(q.ok?'PASS':'FAIL'),'Checked balances '+q.checkedBalances,'Invalid entries '+q.invalidEntries,'Mismatches '+q.mismatches,'Unmapped balances '+q.unmapped,'Shared phone groups '+q.sharedPhoneGroups+' (review only, never auto-merge)','Missing phones '+q.missingPhones];
+  box.append(card('Data quality',lines),button('Redacted diagnostics preview',()=>box.append(draftBox('Redacted diagnostics',['Revision '+q.revision,...lines].join('\n')))));
  }else if(guardianTab==='Time machine'||guardianTab==='Comparison'){
   const compare=guardianTab==='Comparison';
   const from=field(box,'Baseline','date',baseline),to=field(box,'As of','date',cutoff);
@@ -565,9 +641,19 @@ function renderGuardian(){
  }else if(guardianTab==='Tests & queue'){
   let a;try{a=guardianAudit(b,owner);}catch{box.append(card('Ledger integrity',['FAIL: reconciliation or replay rejected. No repair was attempted.']));return;}
   box.append(card('Live integrity checks',[a.ok?'PASS: actual local ledger checks':'FAIL: actual local ledger checks','Pending promises: '+b.promises({status:'pending'}).length,'Message drafts: '+b.messageDrafts().length,'External delivery and sync queue not connected. Build/CI tests are not run by this screen.']));
+  if(secureMode){
+   const result=el('p');box.append(button('Inspect local recovery queue',async()=>{
+    result.textContent='Checking encrypted local recovery…';
+    try{const r=await shell.recoveryDiagnostics();if(!box.isConnected||privateMode)return;result.textContent='Local recovery: '+r.status+' · confirmed revision '+r.confirmedRevision+' · pending events '+r.pendingEvents+'. Cloud sync not verified.';}
+    catch{if(box.isConnected&&!privateMode)result.textContent='Local recovery check blocked; trusted-head verification required. No retry attempted.';}
+   }),result);
+  }
  }else if(guardianTab==='Crash monitor'){
   box.append(card('Crash monitoring',['Current page uncaught errors: '+faults.script,'Unhandled promises: '+faults.promise,'Counts only; no error text, customer details, stack or persistent collector. Native crashes are not monitored.']),button('Refresh crash counts',renderGuardian));
- }else box.append(card('System information',['Synthetic ledger · revision '+b.revision,secureMode?'Storage: encrypted IndexedDB, explicit external head.':'Storage: presentation only; encrypted business service separate.','Network: no external connections from this demo. Native security, quota and sync diagnostics not connected.']));
+ }else {box.append(card('System information',['Synthetic ledger · revision '+b.revision,secureMode?'Storage: encrypted IndexedDB, explicit external head.':'Storage: presentation only; encrypted business service separate.','Network: no external connections from this demo. Native security and sync diagnostics not connected.']));
+  const result=el('p');box.append(button('Check browser storage quota',async()=>{result.textContent='Unavailable';if(typeof navigator.storage?.estimate!=='function')return;const v=await navigator.storage.estimate();if(!box.isConnected||privateMode)return;result.textContent='Origin estimate: '+(Number.isFinite(v.usage)?v.usage:'Unknown')+' bytes used / '+(Number.isFinite(v.quota)?v.quota:'Unknown')+' bytes quota (not a cloud quota).';}),result);
+ }
+
 }
 function render(){
  dirty=false;
@@ -647,7 +733,7 @@ function render(){
    $('panel').append(n);})));
   n.append(a,button('Edit customer profile',()=>profileEditor(v.profile,'customer')),button('New guarantor profile',()=>profileEditor(null,'guarantor')));
   const g=card('Independent guarantor profiles',[]);for(const profile of b.profiles({role:'guarantor'}))g.append(button('Edit guarantor '+profile.name,()=>profileEditor(profile,'guarantor')));
-  $('panel').append(n,g,documentTools(v),calculatorTools());
+  $('panel').append(n,g,documentTools(v),calculatorTools(),smartTools(v.profile.id),intelligenceTools(v.profile.id));
  }
 }
 $('panel').addEventListener('input',event=>{if(event.target.matches('input,textarea,select'))dirty=true;});
@@ -662,6 +748,9 @@ $('settings-toggle').addEventListener('click',()=>{settingsOpen=!settingsOpen;$(
 $('guardian-toggle').addEventListener('click',()=>{guardianOpen=!guardianOpen;$('guardian-toggle').setAttribute('aria-expanded',String(guardianOpen));renderGuardian();});
 $('master-shortcut').addEventListener('click',()=>{if(!privateMode){try{reportPreview();ensureGuard();}catch(e){$('message').textContent=e.message;}}});
 $('annual-shortcut').addEventListener('click',()=>{if(!privateMode){try{annualPreview();ensureGuard();}catch(e){$('message').textContent=e.message;}}});
+$('smart-shortcut').addEventListener('click',()=>{if(!privateMode&&(!secureMode||shell.tick())){$('panel').querySelector('[data-smart-tools]')?.remove();$('panel').append(smartTools());ensureGuard();}});
+$('universal-search-shortcut').addEventListener('click',()=>{if(!privateMode&&(!secureMode||shell.tick())){$('panel').querySelector('[data-universal-search]')?.remove();$('panel').append(universalSearchTools());ensureGuard();}});
+$('intelligence-shortcut').addEventListener('click',()=>{if(!privateMode&&(!secureMode||shell.tick())){$('panel').querySelector('[data-intelligence]')?.remove();$('panel').append(intelligenceTools());ensureGuard();}});
 $('calculator-shortcut').addEventListener('click',()=>{if(!privateMode){$('panel').append(calculatorTools());ensureGuard();}});
 $('cashbook-shortcut').addEventListener('click',()=>{if(!privateMode){try{cashbookPreview();ensureGuard();}catch(e){$('message').textContent=e.message;}}});
 $('new-profile-shortcut').addEventListener('click',()=>{if(!privateMode){profileEditor();ensureGuard();}});

@@ -90,6 +90,13 @@ export class BusinessSession {
    this.#gate.consumeCritical(this.#session,permit,'export',digest);
   });
  }
+ async recoveryDiagnostics(){
+  return this.#run(async epoch=>{
+   this.#guard(epoch);
+   const result=await this.#service.recoveryDiagnostics(this.#anchor);
+   this.#guard(epoch);return result;
+  });
+ }
  async backupStatus(){
   return this.#run(async epoch=>{this.#guard(epoch);const status=await this.#vault.status(),entries=await this.#vault.listEntries(),weekly=await this.#vault.weeklyReadbackStatus();this.#guard(epoch);return {status,entries,weekly};});
  }

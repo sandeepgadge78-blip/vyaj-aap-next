@@ -9,6 +9,8 @@ cp dist/finance/*.js dist/business-demo/dist/finance/
 cp dist/customers/*.js dist/business-demo/dist/customers/
 cp packages/accounts/src/business-ledger.mjs packages/accounts/src/business-views.mjs packages/accounts/src/dashboard.mjs packages/accounts/src/notification-policy.mjs packages/accounts/src/notifications.mjs packages/accounts/src/document-workflows.mjs packages/accounts/src/qr-matrix.mjs packages/accounts/src/master-report.mjs packages/accounts/src/report-xlsx.mjs packages/accounts/src/bank-reconciliation.mjs packages/accounts/src/preferences.mjs dist/business-demo/packages/accounts/src/
 cp packages/data/src/command-copy.mjs dist/business-demo/packages/data/src/
+mkdir -p dist/business-demo/packages/intelligence/src
+cp packages/intelligence/src/readonly-tools.mjs dist/business-demo/packages/intelligence/src/
 cp packages/guardian/src/diagnostics.mjs dist/business-demo/packages/guardian/src/
 mkdir -p dist/business-demo/packages/security/src dist/business-demo/packages/backup/src
 cp packages/accounts/src/web-business.mjs packages/accounts/src/business-session.mjs dist/business-demo/packages/accounts/src/
