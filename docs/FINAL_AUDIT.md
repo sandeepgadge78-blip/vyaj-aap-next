@@ -1,5 +1,7 @@
 # Independent final audit — 2026-12-06 (IST)
 
+**Latest owner test continuation:** [OWNER_TEST_STATUS.md](OWNER_TEST_STATUS.md) contains updated implementation and actual final local evidence; [OWNER_TEST_CHECKLIST.md](OWNER_TEST_CHECKLIST.md) separates owner/environment steps from further engineering. Previous broad gates remain open.
+
 **Continuation:** Phase 11–15 incremental evidence and current remaining production gates are in [PHASE11_15_STATUS.md](PHASE11_15_STATUS.md). The historical test counts below are superseded by that report; the 38/68 grouped baseline remains unchanged.
 
 ## Scope and baseline

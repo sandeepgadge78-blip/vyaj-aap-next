@@ -233,6 +233,35 @@ export class UnifiedLedger{
   }
   get revision(){return BigInt(this.#log.length);}
   static restore(log:readonly string[],linkedConversion=false):UnifiedLedger{if(!Array.isArray(log)||log.length>MAX_EVENTS)throw new RangeError('EVENT_LIMIT');const l=new UnifiedLedger(linkedConversion);const s=new Projection(linkedConversion);for(const w of log){if(!s.apply(w))throw new Error('DUPLICATE_LOG');}s.reconcile();l.#state=s;l.#log=[...log];return l;}
+  // A detached replay owns its projection exclusively until finish. Reuse the already validated
+  // prefix instead of replaying it again for every business event. Reconciliation remains
+  // mandatory after each batch; any failed append permanently poisons the builder.
+  static replayBuilder(linkedConversion=false){
+    if(typeof linkedConversion!=='boolean')throw new RangeError('CONVERSION_OPT_IN');
+    const state=new Projection(linkedConversion),log:string[]=[];let active=true;
+    const check=()=>{if(!active)throw new Error('REPLAY_BUILDER_CLOSED');};
+    return Object.freeze({
+      get revision(){check();return BigInt(log.length);},
+      commit(events:readonly FinancialEvent[],expected:bigint){
+        check();
+        try{
+          if(!Array.isArray(events)||events.length<1||events.length>MAX_BATCH)throw new RangeError('BATCH_LIMIT');
+          if(typeof expected!=='bigint'||expected!==BigInt(log.length))throw new Error('VERSION_CONFLICT');
+          const wires=Array.from(events,pack);
+          let posted=0;
+          for(const w of wires){if(state.apply(w)){log.push(w);posted++;}}
+          state.reconcile();
+          return Object.freeze({posted,duplicates:wires.length-posted,revision:BigInt(log.length)});
+        }catch(error){active=false;throw error;}
+      },
+      loan(key:string,ym:string){check();return state.loan(key,ym);},
+      udhaari(key:string){check();return state.udhaari.view(key);},
+      finish(){
+        check();active=false;state.reconcile();
+        const ledger=new UnifiedLedger(linkedConversion);ledger.#state=state;ledger.#log=[...log];return ledger;
+      }
+    });
+  }
   commit(events:readonly FinancialEvent[],expected:bigint){
     if(!Array.isArray(events)||events.length<1||events.length>MAX_BATCH)throw new RangeError('BATCH_LIMIT');
     if(typeof expected!=='bigint'||expected<0n)throw new RangeError('REVISION');

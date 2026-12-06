@@ -23,4 +23,7 @@ tsc -p tsconfig.navigation.json
 mkdir -p dist/business-demo/dist/navigation
 cp dist/navigation/core.js dist/business-demo/dist/navigation/
 
+mkdir -p dist/business-demo/packages/migration/src
+cp packages/migration/src/legacy-review.mjs dist/business-demo/packages/migration/src/
+cp apps/web/business-demo/migration-review.html apps/web/business-demo/migration-review.mjs dist/business-demo/
 node scripts/build-offline-shell.mjs

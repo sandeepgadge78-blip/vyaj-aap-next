@@ -88,3 +88,22 @@ test('settlement and void preserve locked historical journal; missing assessment
  commit(l,{id:'s',date:'2027-01-01',kind:'settle-posted',loan:'a',received:q.received,walletApplied:q.walletApplied,medium:'cash'});
  assert.equal(l.loan('a','2027-01').actualPrincipal,0n);assert.deepEqual(l.report(day,'2026-12-31'),historic);
 });
+
+test('detached replay builder preserves canonical log, journal, financial reconciliation and duplicate rules',()=>{
+ const original=book(),replay=UnifiedLedger.replayBuilder();
+ const commands=[open(),assess(),pay('part',p('3000'),0n,[due(p('3000'))]),ud('u-open','open',p('1000'))];
+ for(const e of commands)replay.commit([e],replay.revision);
+ commit(original,...commands.slice(2));
+ assert.equal(replay.commit([commands[0]],replay.revision).duplicates,1);
+ const result=replay.finish();
+ assert.deepEqual(result.snapshot(),original.snapshot());assert.deepEqual(result.entries(),original.entries());assert.deepEqual(result.report(day,later),original.report(day,later));
+ assert.deepEqual(result.reconcile(),original.reconcile());assert.throws(()=>replay.finish(),/REPLAY_BUILDER_CLOSED/);
+});
+test('detached replay builder cannot publish partial state after an invalid or conflicting append',()=>{
+ const replay=UnifiedLedger.replayBuilder();replay.commit([open(),assess()],0n);
+ assert.throws(()=>replay.commit([pay('valid',100n,0n,[due(100n)]),assess('bad','unknown',later)],2n),/LOAN_UNKNOWN/);
+ assert.throws(()=>replay.finish(),/REPLAY_BUILDER_CLOSED/);
+ assert.throws(()=>replay.commit([assess()],2n),/REPLAY_BUILDER_CLOSED/);
+ const stale=UnifiedLedger.replayBuilder();assert.throws(()=>stale.commit([open()],1n),/VERSION_CONFLICT/);
+ assert.throws(()=>stale.finish(),/REPLAY_BUILDER_CLOSED/);
+});

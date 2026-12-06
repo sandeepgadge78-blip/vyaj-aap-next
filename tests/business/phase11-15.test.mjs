@@ -49,3 +49,23 @@ test('record reconciliation detects equal-aggregate but redistributed accounts, 
  const missing=reconcileBusinessRecords(a,make(profile(1),open('l1','c1',100000n)));
  assert.equal(missing.groups.accounts.missing,1);assert.equal(missing.groups.events.missing,2);
 });
+test('synthetic 2000-event stream boundary: 500 accounts, exact totals, read model, hash proof and rejected overflow',async t=>{
+ const start=performance.now(),wires=[];
+ for(let i=0;i<500;i+=16){
+  const events=[];
+  for(let j=i;j<Math.min(i+16,500);j++){
+   const loan='l'+j,aid='a'+j,pid='pay'+j;
+   events.push(profile(j),open(loan,'c'+j,100000n),
+    {owner,id:aid,date,kind:'finance',event:{id:aid,date,kind:'assess',loan}},
+    {owner,id:pid,date,kind:'finance',event:{id:pid,date,kind:'collect',loan,effectiveMonth:null,command:{id:pid,date,kind:'payment',amount:5000n,medium:'cash',split:{principal:0n,dues:[{month:'2026-12',amount:5000n}]},advance:0n}}});
+  }
+  wires.push(...make(...events).snapshot());
+ }
+ const afterFixture=performance.now(),b=BusinessLedger.restore(owner,wires),afterRestore=performance.now();
+ const d=dashboardView(b,{month:'2026-12',asOf:date});
+ assert.equal(d.matchedCustomers,500);assert.equal(d.balances.loanPrincipal,50000000n);assert.equal(d.balances.due,2500000n);assert.equal(d.progress.cashAllocated,2500000n);
+ assert.equal(dashboardPage(d,20).customers.length,25);const afterView=performance.now();
+ const proof=await ledgerHashProof(owner,stream,wires,b.entries());assert.equal(proof.revision,2000);assert.equal(proof.journalEntries,1500);
+ assert.throws(()=>b.commit([profile(501)],b.revision),/BUSINESS_LIMIT/);assert.equal(b.revision,2000n);
+ t.diagnostic('fixture '+Math.round(afterFixture-start)+'ms, replay '+Math.round(afterRestore-afterFixture)+'ms, projection '+Math.round(afterView-afterRestore)+'ms, proof '+Math.round(performance.now()-afterView)+'ms; synthetic on execution host, not physical device SLA');
+});

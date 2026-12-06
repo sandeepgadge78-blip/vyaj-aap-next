@@ -415,3 +415,16 @@ test('privacy immediately revokes an outstanding temporary export URL',async t=>
  assert.equal(await page.locator('html').getAttribute('data-export-revoked'),'true');
  assert.equal(await page.locator('#summary').textContent(),'');
 });
+
+test('legacy encrypted backup UI reviews synthetic file locally, conceals secrets and clears on privacy lifecycle',async t=>{
+ const {payload,owner,secret,legacyEnvelope}=await import('../migration/legacy-fixture.mjs');
+ const page=await browser.newPage({viewport:{width:375,height:812}});t.after(()=>page.close());
+ const net=[];page.on('request',r=>{if(!r.url().startsWith(url))net.push(r.url());});
+ await page.goto(url+'/migration-review.html');
+ await page.locator('#archive').setInputFiles({name:'legacy.enc.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(legacyEnvelope(payload())))});
+ await page.locator('#owner').fill(owner);await page.locator('#passkey').fill(secret);await page.locator('#review').click();
+ await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Review complete'));
+ const content=await page.locator('#result').textContent();assert.match(content,/currentPrincipal: ₹45100.26/);assert.match(content,/Import disabled/);assert(!content.includes('Synthetic test name'));
+ assert.equal(await page.locator('#passkey').inputValue(),'');assert.equal(await page.locator('#archive').inputValue(),'');assert.deepEqual(net,[]);
+ await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));assert.equal(await page.locator('#result').textContent(),'');
+});

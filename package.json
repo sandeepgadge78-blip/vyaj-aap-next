@@ -8,6 +8,21 @@
     "test:data": "node --test tests/data/*.test.mjs",
     "test:customers": "tsc -p tsconfig.finance.json && tsc -p tsconfig.customers.json && node --test tests/customers/*.test.mjs",
     "test:business": "tsc -p tsconfig.finance.json && tsc -p tsconfig.customers.json && node --test tests/business/*.test.mjs",
-    "build:business-demo": "sh scripts/build-business-demo.sh"
+    "build:business-demo": "sh scripts/build-business-demo.sh",
+    "build:cloud-probe": "sh scripts/build-cloud-probe.sh",
+    "serve:demo": "node scripts/serve-local-demo.mjs",
+    "serve:cloud-probe": "node scripts/serve-local-demo.mjs --cloud-probe",
+    "verify:local": "sh scripts/verify-release.sh"
+  },
+  "engines": {
+    "node": ">=22.16.0 <25"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "5.0.0",
+    "eslint": "9.39.1",
+    "firebase": "12.6.0",
+    "firebase-tools": "14.26.0",
+    "playwright-core": "1.62.1",
+    "typescript": "5.8.3"
   }
 }

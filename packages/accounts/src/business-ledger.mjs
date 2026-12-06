@@ -73,7 +73,7 @@ function checked(c,owner){
   return c;
 }
 class Projection{
-  constructor(owner){this.owner=owner;this.businessProfile=emptyProfile;this.directory=new CustomerDirectory(owner);this.finance=new UnifiedLedger(true);this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.contactGenerations=new Map();this.notices=new Map();this.messageMarks=new Map();this.receipts=new Map();this.documents=new Map();this.events=new Map();this.last='';this.locked='';}
+  constructor(owner,finance=new UnifiedLedger(true)){this.owner=owner;this.businessProfile=emptyProfile;this.directory=new CustomerDirectory(owner);this.finance=finance;this.accounts=new Map();this.guarantees=new Map();this.promises=new Map();this.contactGenerations=new Map();this.notices=new Map();this.messageMarks=new Map();this.receipts=new Map();this.documents=new Map();this.events=new Map();this.last='';this.locked='';}
   account(key){const a=this.accounts.get(id(key));if(!a)throw new Error('BUSINESS_ACCOUNT_UNKNOWN');return a;}
   active(key){const a=this.account(key);if(a.status!=='active')throw new Error('BUSINESS_ACCOUNT_INACTIVE');return a;}
   balance(a,ym){
@@ -244,9 +244,9 @@ class Projection{
 }
 function replay(owner,log){
   if(!Array.isArray(log)||log.length>MAX_EVENTS||Object.keys(log).length!==log.length)throw new Error('BUSINESS_LIMIT');
-  const p=new Projection(owner);
+  const finance=UnifiedLedger.replayBuilder(true),p=new Projection(owner,finance);
   for(const w of log){const c=checked(decode(w),owner);p.apply(c,w);}
-  p.reconcile();return p;
+  p.finance=finance.finish();p.reconcile();return p;
 }
 export class BusinessLedger{
   #owner;#p;
