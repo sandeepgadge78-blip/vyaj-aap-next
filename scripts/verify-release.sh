@@ -7,6 +7,8 @@ sh scripts/build-business-demo.sh
 sh scripts/build-navigation-demo.sh
 eslint packages tests
 node --check apps/web/business-demo/main.mjs
+node --check apps/web/business-demo/ledger-worker.mjs
+node --check apps/web/business-demo/read-worker.mjs
 node --check dist/business-demo/sw.js
 node --test tests/finance/*.test.mjs tests/data/*.test.mjs tests/customers/*.test.mjs tests/business/*.test.mjs tests/navigation/*.test.mjs
 node --test --test-concurrency=1 tests/browser/*.test.mjs

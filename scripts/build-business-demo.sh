@@ -5,11 +5,11 @@ tsc -p tsconfig.finance.json
 tsc -p tsconfig.customers.json
 rm -rf dist/business-demo # generated build only
 mkdir -p dist/business-demo/dist/finance dist/business-demo/dist/customers dist/business-demo/packages/accounts/src dist/business-demo/packages/data/src dist/business-demo/packages/guardian/src
-cp apps/web/business-demo/index.html apps/web/business-demo/style.css apps/web/business-demo/main.mjs apps/web/business-demo/manifest.webmanifest apps/web/business-demo/icon-192.png apps/web/business-demo/icon-512.png dist/business-demo/
+cp apps/web/business-demo/index.html apps/web/business-demo/style.css apps/web/business-demo/main.mjs apps/web/business-demo/ledger-worker.mjs apps/web/business-demo/read-worker.mjs apps/web/business-demo/manifest.webmanifest apps/web/business-demo/icon-192.png apps/web/business-demo/icon-512.png dist/business-demo/
 cp dist/finance/*.js dist/business-demo/dist/finance/
 cp dist/customers/*.js dist/business-demo/dist/customers/
 cp packages/accounts/src/business-ledger.mjs packages/accounts/src/business-views.mjs packages/accounts/src/dashboard.mjs packages/accounts/src/notification-policy.mjs packages/accounts/src/notifications.mjs packages/accounts/src/document-workflows.mjs packages/accounts/src/qr-matrix.mjs packages/accounts/src/master-report.mjs packages/accounts/src/report-xlsx.mjs packages/accounts/src/bank-reconciliation.mjs packages/accounts/src/preferences.mjs dist/business-demo/packages/accounts/src/
-cp packages/data/src/command-copy.mjs dist/business-demo/packages/data/src/
+cp packages/data/src/command-copy.mjs packages/data/src/ledger-hash-chain.mjs dist/business-demo/packages/data/src/
 mkdir -p dist/business-demo/packages/intelligence/src
 cp packages/intelligence/src/readonly-tools.mjs dist/business-demo/packages/intelligence/src/
 cp packages/guardian/src/diagnostics.mjs dist/business-demo/packages/guardian/src/

@@ -36,16 +36,15 @@ export function widgetLayout(layout=DASH_WIDGETS.map(id=>({id,visible:true}))){
   seen.add(item.id);return Object.freeze({id:item.id,visible:item.visible});
  }));
 }
-export function dashboardView(ledger,{month,asOf,query='',job='all',status='all',type='all',payment='all',alert='all',sort='name'}){
- const end=monthEnd(month);day(asOf);
- if(asOf<month+'-01')throw new Error('DASH_FUTURE_MONTH');
- const cutoff=asOf<end?asOf:end;
- valid(job,['all','','govt','private','business']);valid(status,['all','active','closed','recycled','converted','no-account']);
- valid(type,['all','loan','udhaari']);valid(payment,['all','unassessed','zero-interest','full','partial','pending','resolved-noncash']);
- valid(alert,['all','overdue','today','tomorrow','past-dues','unassessed']);valid(sort,['name','principal-desc','due-desc','overdue-desc']);
- if(typeof query!=='string'||query.length>200)throw new Error('DASH_QUERY');
+// Revision-bound, bounded in-memory projection; never a second source of financial truth.
+const models=new WeakMap();
+export function clearDashboardReadModel(ledger){models.delete(ledger);}
+function dashboardModel(ledger,month,cutoff){
+ let cache=models.get(ledger);
+ if(!cache||cache.revision!==ledger.revision){cache={revision:ledger.revision,views:new Map()};models.set(ledger,cache);}
+ const key=month+':'+cutoff;
+ if(cache.views.has(key))return cache.views.get(key);
  const snapshot=ledger.viewAt(cutoff),accounts=snapshot.accounts(month),profiles=snapshot.profiles({role:'customer'});
- const matched=new Set(snapshot.profiles({role:'customer',query}).map(p=>p.id));
  // Account label search हा profile search चा अतिरिक्त पर्याय आहे.
  const byCustomer=new Map(),collections=new Map(),pending=new Map(),accountOwners=new Map();
  for(const a of accounts){
@@ -71,15 +70,6 @@ export function dashboardView(ledger,{month,asOf,query='',job='all',status='all'
    wallet:sum(loans,a=>a.wallet??0n),overdue:overdue.length,today:today.length,tomorrow:tomorrow.length,signals,
    accounts:Object.freeze(own.map(a=>Object.freeze({id:a.id,label:a.label,type:a.type,status:a.status,payment:a.type==='loan'?paymentStatus(collections.get(a.id)):null})))});
  });
- const filtered=customers.filter(c=>{
-  const own=c.accounts,matching=own.filter(a=>(status==='all'||a.status===status)&&(type==='all'||a.type===type)&&(payment==='all'||a.payment===payment));
-  const accountMatch=status==='no-account'?own.length===0&&type==='all'&&payment==='all':status==='all'&&type==='all'&&payment==='all'||matching.length>0;
-  return (job==='all'||c.jobType===job)&&accountMatch&&(alert==='all'||c.signals.includes(alert))&&
-   (matched.has(c.id)||own.some(a=>a.label.toLowerCase().includes(query.trim().toLowerCase())));
- }).sort((a,b)=>{
-  const diff=sort==='principal-desc'?cmp(money(b.loanPrincipal+b.udhaari),money(a.loanPrincipal+a.udhaari)):sort==='due-desc'?cmp(b.due,a.due):sort==='overdue-desc'?cmp(b.overdue,a.overdue):0;
-  return diff||a.name.localeCompare(b.name,'mr')||a.id.localeCompare(b.id,'en');
- });
  const collection=totals([...collections.values()].filter(c=>c.isAssessed));
  const progress=Object.freeze({...collection,unassessedAccounts:accounts.filter(a=>a.type==='loan'&&a.status==='active'&&!collections.get(a.id).isAssessed).length});
  const balances=Object.freeze({customers:customers.length,activeCustomers:customers.filter(c=>c.activeAccounts>0).length,
@@ -89,5 +79,28 @@ export function dashboardView(ledger,{month,asOf,query='',job='all',status='all'
  const cash=Object.freeze({incoming:activity.incoming,outgoing:activity.outgoing,net:activity.net,actualIncoming:activity.actualIncoming,actualOutgoing:activity.actualOutgoing,correctionNet:activity.correctionNet});
  const alerts=Object.freeze({overdue:sum(customers,c=>BigInt(c.overdue)),today:sum(customers,c=>BigInt(c.today)),tomorrow:sum(customers,c=>BigInt(c.tomorrow)),
   pastDueCustomers:customers.filter(c=>c.signals.includes('past-dues')).length,unassessedCustomers:customers.filter(c=>c.signals.includes('unassessed')).length});
+ const model=Object.freeze({snapshot,customers:Object.freeze(customers),balances,progress,cash,alerts});
+ if(cache.views.size>=2)cache.views.delete(cache.views.keys().next().value);
+ cache.views.set(key,model);return model;
+}
+export function dashboardView(ledger,{month,asOf,query='',job='all',status='all',type='all',payment='all',alert='all',sort='name'}){
+ const end=monthEnd(month);day(asOf);
+ if(asOf<month+'-01')throw new Error('DASH_FUTURE_MONTH');
+ const cutoff=asOf<end?asOf:end;
+ valid(job,['all','','govt','private','business']);valid(status,['all','active','closed','recycled','converted','no-account']);
+ valid(type,['all','loan','udhaari']);valid(payment,['all','unassessed','zero-interest','full','partial','pending','resolved-noncash']);
+ valid(alert,['all','overdue','today','tomorrow','past-dues','unassessed']);valid(sort,['name','principal-desc','due-desc','overdue-desc']);
+ if(typeof query!=='string'||query.length>200)throw new Error('DASH_QUERY');
+ const {snapshot,customers,balances,progress,cash,alerts}=dashboardModel(ledger,month,cutoff);
+ const matched=new Set(snapshot.profiles({role:'customer',query}).map(p=>p.id));
+ const filtered=customers.filter(c=>{
+  const own=c.accounts,matching=own.filter(a=>(status==='all'||a.status===status)&&(type==='all'||a.type===type)&&(payment==='all'||a.payment===payment));
+  const accountMatch=status==='no-account'?own.length===0&&type==='all'&&payment==='all':status==='all'&&type==='all'&&payment==='all'||matching.length>0;
+  return (job==='all'||c.jobType===job)&&accountMatch&&(alert==='all'||c.signals.includes(alert))&&
+   (matched.has(c.id)||own.some(a=>a.label.toLowerCase().includes(query.trim().toLowerCase())));
+ }).sort((a,b)=>{
+  const diff=sort==='principal-desc'?cmp(money(b.loanPrincipal+b.udhaari),money(a.loanPrincipal+a.udhaari)):sort==='due-desc'?cmp(b.due,a.due):sort==='overdue-desc'?cmp(b.overdue,a.overdue):0;
+  return diff||a.name.localeCompare(b.name,'mr')||a.id.localeCompare(b.id,'en');
+ });
  return Object.freeze({month,asOf:cutoff,revision:snapshot.revision,balances,progress,cash,alerts,customers:Object.freeze(filtered),matchedCustomers:filtered.length});
 }

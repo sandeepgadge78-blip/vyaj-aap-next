@@ -52,15 +52,21 @@ function critical(commands){
 const sha=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v,(_k,x)=>typeof x==='bigint'?{$bigint:x.toString()}:x)))),b=>b.toString(16).padStart(2,'0')).join('');
 export async function openWebBusiness({name,owner,key,gate,session}){
   if(typeof name!=='string'||!/^vyaj-demo-business-[A-Za-z0-9_-]{1,60}$/.test(name)||typeof gate?.consumeCritical!=='function')throw new Error('BUSINESS_CONFIG');
-  let closed=false;const vaults=new Set();
-  const guard=()=>{if(closed)throw new Error('BUSINESS_CLOSED');return gate.assert(session,owner);};guard();
+  let closed=false,readModel=null;const vaults=new Set();
+  const guard=()=>{if(closed)throw new Error('BUSINESS_CLOSED');try{return gate.assert(session,owner);}catch(e){readModel=null;throw e;}};guard();
   const port=await IndexedDbCheckpointPort.open(name);
   try{
     guard();const restore=log=>BusinessLedger.restore(owner,log);
     const journal=new IndexedDbRecoveryJournal(port,owner,stream,restore);
     const scopedGate={assert:(s,o)=>{guard();return gate.assert(s,o);},consumeCritical:(...args)=>{guard();return gate.consumeCritical(...args);}};
     const service=new FinancialCheckpointService({port,journal,restore,gate:scopedGate,owner,stream,key,session});
-    async function read(anchor,select){guard();const state=await service.read(anchor);const b=restore(state.log);const data=select(b);guard();return Object.freeze({revision:state.revision,anchor:state.anchor,data});}
+    // Local read-model cache is session scoped and keyed by the independently checked head.
+    // Always verify stored row/recovery state first; a cache hit must never hide a cross-tab change.
+    async function read(anchor,select){
+      guard();let state;try{state=await service.read(anchor);guard();}catch(e){readModel=null;throw e;}
+      if(!readModel||readModel.anchor!==state.anchor)readModel={anchor:state.anchor,ledger:restore(state.log)};
+      const data=select(readModel.ledger);guard();return Object.freeze({revision:state.revision,anchor:state.anchor,data});
+    }
     async function backupPayload(expectedHeadAnchor,dated=false){
       guard();const {row,entry}=await port.snapshot(owner,stream);
       const record=recoveryRecord(entry);if(record.head.anchor!==expectedHeadAnchor)throw new Error('ANCHOR_CONFLICT');
@@ -205,7 +211,7 @@ export async function openWebBusiness({name,owner,key,gate,session}){
           guard();return Object.freeze({anchor:head.anchor,pendingAnchor:pending?.anchor??null,status:result.status});
         }});
       },
-      close(){if(!closed){closed=true;for(const vault of vaults)vault.close();vaults.clear();port.close();}}
+      close(){if(!closed){closed=true;readModel=null;for(const vault of vaults)vault.close();vaults.clear();port.close();}}
     });
   }catch(e){port.close();throw e;}
 }

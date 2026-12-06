@@ -7,16 +7,25 @@ import {loadDemoPreferences,saveDemoPreferences,presentationPreferences} from '.
 import {portfolioReview,reviewDraftBatch,draftCandidates,universalSearch,startLocalSpeech} from './packages/intelligence/src/readonly-tools.mjs';
 import {guardianAudit,guardianCompare,guardianQuality} from './packages/guardian/src/diagnostics.mjs';
 import {masterMonthlyReport,masterMonthlyCsv,masterColumns,masterCells,masterPages,scopedMonthlyReport,annualJournalReport} from './packages/accounts/src/master-report.mjs';
-import {masterXlsx,activityXlsx,annualXlsx,cashbookXlsx} from './packages/accounts/src/report-xlsx.mjs';
+import {createReadWorker} from './read-worker.mjs';
 import {parseStatement,reconcileBank} from './packages/accounts/src/bank-reconciliation.mjs';
 import {notificationCentre,messageQueue,dailyClosingSummary,privateTestNotice} from './packages/accounts/src/notifications.mjs';
-import {dashboardView,widgetLayout} from './packages/accounts/src/dashboard.mjs';
+import {dashboardView,widgetLayout,clearDashboardReadModel} from './packages/accounts/src/dashboard.mjs';
 import {BusinessLedger} from './packages/accounts/src/business-ledger.mjs';
 import {activityExplorer,activityView,activityCsv,shiftActivityDate,passbook,receiptPreview,receiptCorrectionPreview,reminderPreview,rescheduleDate,formatPaise} from './packages/accounts/src/business-views.mjs';
 import {receiptDocument,paymentRequest,noteDraft,passbookDraft,interestEstimate,emiEstimate,MAX_DOCUMENT_BYTES} from './packages/accounts/src/document-workflows.mjs';
 import {parseRupees,parseRate} from './dist/finance/core.js';
 const owner='demo',date='2026-12-05',secureMode=new URLSearchParams(location.search).get('secure')==='1';
 let b=new BusinessLedger(owner),shell=null,gate=null,verifier=null,secureActive=false,secureGeneration=0;
+const readWorker=createReadWorker();let viewGeneration=0;
+function invalidateReadWork(){viewGeneration++;readWorker.cancel();clearDashboardReadModel(b);}
+async function backgroundRead(kind,payload){
+ const generation=viewGeneration,ledger=b,revision=b.revision;
+ if(privateMode||secureMode&&(!secureActive||!shell.tick()))throw Error('WORKER_LOCKED');
+ const result=await readWorker.run(kind,payload);
+ if(generation!==viewGeneration||ledger!==b||revision!==b.revision||privateMode||secureMode&&(!secureActive||!shell.tick()))throw Error('WORKER_STALE');
+ return result;
+}
 const base=(id,kind)=>({owner,id,date,kind});
 const profile=(id,target,name,role='customer')=>({...base(id,'profile'),event:{owner,id,date,kind:'create',profile:{id:target,role,name,mobile:target==='C1'?'0000000001':target==='C2'?'0000000002':'',jobType:'govt',companyDept:'नमुना विभाग',retirementDate:'',note:'प्रात्यक्षिक',guarantorText:'',extraGuarantorsText:''}}});
 const open=(id,customer,loan,principal)=>({...base(id,'open-account'),customer,label:'नमुना कर्ज '+loan,event:{id,date,kind:'open-loan',loan,principal,terms:{rate:parseRate('10'),period:'monthly',method:'reducing',flatBase:null,fixedMonthly:null},medium:'cash',compoundEnabled:false}});
@@ -75,6 +84,7 @@ let tab='ledger',selected='C1',sequence=0,privateMode=secureMode,dashboardOpen=t
 const demoStorage={getItem:key=>window.localStorage.getItem(key),setItem:(key,value)=>window.localStorage.setItem(key,value)};
 const faults={script:0,promise:0};
 window.addEventListener('error',()=>{faults.script=Math.min(9999,faults.script+1);});
+window.addEventListener('pagehide',invalidateReadWork);
 window.addEventListener('unhandledrejection',()=>{faults.promise=Math.min(9999,faults.promise+1);});
 let prefs=loadDemoPreferences(demoStorage),settingsOpen=false,guardianOpen=false,guardianTab='Audit',baseline='2026-12-04',cutoff=date;
 widgets=prefs.widgets;
@@ -102,20 +112,21 @@ const newId=()=>secureMode?'demo-'+crypto.randomUUID():'demo-'+(++sequence);
 const criticalPin=()=>window.prompt('Enter 6-digit PIN for this critical action');
 function acceptState(state){
  if(!secureActive)throw Error('SHELL_LOCKED');
- b=BusinessLedger.restore(owner,state.log);$('secure-head').value=state.anchor;$('secure-anchor').value=state.anchor;
+ invalidateReadWork();b=BusinessLedger.restore(owner,state.log);$('secure-head').value=state.anchor;$('secure-anchor').value=state.anchor;
 }
 async function commit(events,revision){
- if(!secureMode){b.commit(events,revision);return;}
+ invalidateReadWork();if(!secureMode){b.commit(events,revision);return;}
  if(!secureActive)throw Error('SHELL_LOCKED');
  const result=await shell.commit(events,revision,criticalPin);acceptState(result);
 }
 async function approveExport(text){
  if(secureMode){await shell.authorizePresentationExport(text,criticalPin);if(!secureActive)throw Error('SHELL_LOCKED');}
 }
-async function downloadXlsx(file,name){
+async function downloadXlsx(type,args,name){
+ const generation=viewGeneration,revision=b.revision,file=await backgroundRead('xlsx',{type,args});
  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
  await approveExport('XLSX:'+hash);
- if(privateMode||secureMode&&!secureActive)return;
+ if(generation!==viewGeneration||revision!==b.revision||privateMode||secureMode&&!secureActive)return;
  const url=URL.createObjectURL(file),link=el('a');link.href=url;link.download=name+'.xlsx';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function customerList(){
@@ -287,7 +298,7 @@ function openActivity(kind,initial){
  function move(delta){if(kind==='day')range.value=shiftActivityDate(range.value,delta);else{const [y,m]=range.value.split('-').map(Number),d=new Date(Date.UTC(y,m-1+delta,1)).toISOString().slice(0,7);if(d<'1900-01'||d>'2199-12')throw new Error('VIEW_MONTH');range.value=d;}refresh();}
  tools.append(button('Previous '+kind,()=>move(-1)),button('Next '+kind,()=>move(1)),button('Today',()=>{range.value=kind==='day'?date:date.slice(0,7);refresh();}),
  button('Reset activity filters',()=>{q.value='';group.value=flow.value=category.value='all';refresh();}),
- button('Activity XLSX',()=>current&&downloadXlsx(activityXlsx(current.filtered),'activity-'+current.from)),
+ button('Activity XLSX',()=>current&&downloadXlsx('activity',[current.filtered],'activity-'+current.from)),
  button('CSV preview',()=>{if(current)detail.replaceChildren(draftBox('CSV — filtered rows',activityCsv(current.filtered)));}),
  button('Activity print preview',()=>{if(current){const f=current.filtered;detail.replaceChildren(draftBox('Activity print preview',[current.from+' — '+current.to,'Filtered rows: '+f.rows.length,'Actual incoming '+rupees(f.actualIncoming),'Actual outgoing '+rupees(f.actualOutgoing),'Journal net '+rupees(f.net),...f.rows.map(r=>r.date+' | '+r.category+' | '+(r.name||'—')+' | '+rupees(r.incoming)+' / '+rupees(r.outgoing))].join('\n')));}}),
  button('Close activity',()=>n.remove()));
@@ -439,7 +450,7 @@ function reportPreview(){
   const totals=el('tfoot'),tr=el('tr');for(const x of masterCells({...r.totals,name:'Grand total',mobile:'',guarantor:'',rate:'',promise:''}))tr.append(el('td',x));totals.append(tr);table.append(totals);
   wrap.append(table);paper.append(wrap,el('p','Unlinked cashbook '+rupees(r.unallocatedCashbook)+' · Journal net '+rupees(r.journalNet)));
   const controls=el('div',undefined,'actions');controls.append(button('Master CSV preview',()=>{if(current)out.append(draftBox('Master CSV',masterMonthlyCsv(current)));}),
-   button('Master XLSX',()=>downloadXlsx(masterXlsx(r),'master-'+r.month)),
+   button('Master XLSX',()=>downloadXlsx('master',[r],'master-'+r.month)),
    button('A4 portrait print',()=>printReport(paper,false,r)),button('A4 landscape print',()=>printReport(paper,true,r)),
    button('Month closing review',()=>{const locked=b.history().filter(c=>c.kind==='finance'&&c.event.kind==='lock').at(-1)?.event.through??'None';
     out.append(card('Month closing readiness',['Report month '+r.month,'Locked through '+locked,'Journal net '+rupees(r.journalNet),'Verified permanent month-end backup and statement archive not available in this demo. No lock or archive created.']));}));
@@ -467,7 +478,7 @@ function reportPreview(){
  }
  const custom=card('Custom journal range',['Date range of recorded entries only.']);
  const from=field(custom,'Custom from','date',date.slice(0,7)+'-01'),to=field(custom,'Custom to','date',date),result=el('div');
- custom.append(button('Review custom range',()=>{result.replaceChildren();const v=activityView(b.viewAt(to.value),from.value,to.value);result.append(card('Custom journal totals',['Rows '+v.rows.length,'Actual incoming '+rupees(v.actualIncoming),'Actual outgoing '+rupees(v.actualOutgoing),'Journal net '+rupees(v.net)]),button('Custom XLSX',()=>downloadXlsx(activityXlsx(v),'journal-'+v.from)),draftBox('Custom CSV',activityCsv(v)));}),result);
+ custom.append(button('Review custom range',()=>{result.replaceChildren();const v=activityView(b.viewAt(to.value),from.value,to.value);result.append(card('Custom journal totals',['Rows '+v.rows.length,'Actual incoming '+rupees(v.actualIncoming),'Actual outgoing '+rupees(v.actualOutgoing),'Journal net '+rupees(v.net)]),button('Custom XLSX',()=>downloadXlsx('activity',[v],'journal-'+v.from)),draftBox('Custom CSV',activityCsv(v)));}),result);
  for(const input of [from,to])input.addEventListener('input',()=>result.replaceChildren());
  n.append(button('Refresh master report',refresh),out,custom,button('Close master report',()=>n.remove()));
  for(const input of [ym,scope])input.addEventListener('change',()=>{try{refresh();}catch(e){out.replaceChildren();$('message').textContent=e.message;}});$('panel').append(n);refresh();
@@ -478,7 +489,7 @@ function annualPreview(){
  year.maxLength=4;
  const refresh=()=>{out.replaceChildren();const r=annualJournalReport(b,year.value,date);
   const rows=r.rows.map(x=>x.month+' · Income '+rupees(x.income)+' · Expense '+rupees(x.expense)+' · Cash net '+rupees(x.netLiquid));
-  out.append(card('Posted yearly totals',['Income '+rupees(r.totals.income),'Expense '+rupees(r.totals.expense),'Accrual result '+rupees(r.totals.accrualResult),'Cash net '+rupees(r.totals.netLiquid),r.notes,...rows]),button('Annual XLSX',()=>downloadXlsx(annualXlsx(r),'annual-'+r.year)));
+  out.append(card('Posted yearly totals',['Income '+rupees(r.totals.income),'Expense '+rupees(r.totals.expense),'Accrual result '+rupees(r.totals.accrualResult),'Cash net '+rupees(r.totals.netLiquid),r.notes,...rows]),button('Annual XLSX',()=>downloadXlsx('annual',[r],'annual-'+r.year)));
  };
  n.append(button('Review annual ledger',refresh),out,button('Close annual analytics',()=>n.remove()));$('panel').append(n);refresh();
 }
@@ -488,7 +499,7 @@ function cashbookPreview(){
  const from=field(n,'Cashbook from','date',date.slice(0,7)+'-01'),to=field(n,'Cashbook to','date',date),out=el('div');
  function refresh(){out.replaceChildren();const start=from.value,end=to.value,s=b.viewAt(end),r=s.report(start,end);
   out.append(card('Cashbook totals',['Incoming '+rupees(r.liquidIn),'Outgoing '+rupees(r.liquidOut),'Net '+rupees(r.netLiquid),'Income '+rupees(r.income),'Expense '+rupees(r.expense),'Accrual result '+rupees(r.accrualResult),'Trial debit '+rupees(r.trialDebit),'Trial credit '+rupees(r.trialCredit)]));
-  out.append(button('Cashbook XLSX',()=>downloadXlsx(cashbookXlsx(r,start,end),'cashbook-'+start)));
+  out.append(button('Cashbook XLSX',()=>downloadXlsx('cashbook',[r,start,end],'cashbook-'+start)));
   for(const entry of s.cashbookEntries().filter(x=>x.date>=start&&x.date<=end)){
    const item=card(entry.classification+' · '+entry.date,[rupees(entry.amount),entry.medium+(entry.classification==='transfer'?' → '+(entry.medium==='cash'?'bank':'cash'):''),entry.note,entry.correctedBy?'Corrected: '+entry.correctedBy:'Recorded']);
    if(entry.canCorrect&&entry.date===date&&s.revision===b.revision){const rev=b.revision;item.append(button('Correct erroneous entry',async()=>{
@@ -628,6 +639,16 @@ function renderGuardian(){
   box.append(card('Ledger integrity',[a.ok?'PASS: current reconciliation, balanced journal and replay':'FAIL: integrity checks', 'Revision '+a.revision+' · accounts '+a.accounts+' · journal entries '+a.journal.entries,'Debit '+rupees(a.journal.debit)+' / Credit '+rupees(a.journal.credit),...a.eventCounts.map(x=>x.kind+': '+x.count)]));
   const q=guardianQuality(b,date),lines=['Independent posting balance check: '+(q.ok?'PASS':'FAIL'),'Checked balances '+q.checkedBalances,'Invalid entries '+q.invalidEntries,'Mismatches '+q.mismatches,'Unmapped balances '+q.unmapped,'Shared phone groups '+q.sharedPhoneGroups+' (review only, never auto-merge)','Missing phones '+q.missingPhones];
   box.append(card('Data quality',lines),button('Redacted diagnostics preview',()=>box.append(draftBox('Redacted diagnostics',['Revision '+q.revision,...lines].join('\n')))));
+  const proofBox=card('Double-entry / hash-chain proof',['Derived from canonical event order and exact balanced postings. Independently retained head is required to prove tampering. No financial writes.']);
+  const expected=field(proofBox,'Optional independently retained proof head','text','');expected.maxLength=64;expected.autocomplete='off';
+  const retainedRevision=field(proofBox,'Retained proof revision (optional)','number','');retainedRevision.min='0';retainedRevision.max=String(b.revision);retainedRevision.step='1';
+  const proofResult=el('p');proofResult.setAttribute('role','status');
+  proofBox.append(button('Verify hash chain in background',async()=>{
+   proofResult.textContent='Checking…';
+   try{const v=await backgroundRead('integrity',{owner,log:b.snapshot(),asOf:date,expected:expected.value.trim(),expectedRevision:retainedRevision.value===''?null:Number(retainedRevision.value)});if(!proofBox.isConnected)return;
+    proofResult.textContent='Balanced ledger · '+v.proof.revision+' events · '+v.proof.journalEntries+' entries · SHA-256 head '+v.proof.head+' · '+(v.comparison===null?'Independent head not supplied':v.comparison?'Matches retained head at revision '+v.comparedRevision:'MISMATCH: independent head differs at revision '+v.comparedRevision);
+   }catch(e){if(proofBox.isConnected)proofResult.textContent='Verification stopped: '+e.message;throw e;}
+  }),proofResult);box.append(proofBox);
  }else if(guardianTab==='Time machine'||guardianTab==='Comparison'){
   const compare=guardianTab==='Comparison';
   const from=field(box,'Baseline','date',baseline),to=field(box,'As of','date',cutoff);
@@ -718,7 +739,7 @@ function render(){
     const part=field(box,'Passbook part','','all',[['all','All'],['principal','Principal'],['interest','Interest'],['wallet','Wallet']]);
     const from=field(box,'Passbook from','date',account.opened),to=field(box,'Passbook to','date',date);
     box.append(button('Passbook share preview',()=>{const p=passbookDraft(b,selected,account.id,from.value,to.value,part.value);box.append(draftBox('Passbook preview',p.body));}),
-     button('Passbook XLSX',()=>downloadXlsx(activityXlsx(passbook(b.viewAt(to.value),account.id,from.value,to.value,{part:part.value})),'passbook-'+account.id)),
+     button('Passbook XLSX',()=>downloadXlsx('activity',[passbook(b.viewAt(to.value),account.id,from.value,to.value,{part:part.value})],'passbook-'+account.id)),
      button('Promissory note draft',()=>box.append(draftBox('Promissory note draft',noteDraft(b,selected,account.id,date).body))));
     if(account.status==='active'){const amount=field(box,'Request amount INR','text',formatPaise(account.due??0n));box.append(button('Payment request QR',()=>{const p=paymentRequest(b,selected,account.id,date,parseRupees(amount.value));box.append(draftBox('Payment request — not received',p.body,p.qr));}));
       const own=b.businessProfile();if(own.upiId)box.append(button('Configured UPI request preview',()=>{if(!window.confirm('Use configured payee '+own.name+' ('+own.upiId+')? No payment will be initiated.'))return;const p=paymentRequest(b,selected,account.id,date,parseRupees(amount.value),{name:own.name,vpa:own.upiId});box.append(draftBox('UPI request — not received',p.body,p.qr));}));}
@@ -766,7 +787,7 @@ $('dashboard-toggle').addEventListener('click',()=>{dashboardOpen=!dashboardOpen
 for(const id of ['notice-time','notice-filter','message-type','message-filter'])$(id).addEventListener('change',()=>{try{renderNotice();}catch(e){$('message').textContent=e.message;}});
 $('notice-toggle').addEventListener('click',()=>{noticeOpen=!noticeOpen;$('notice-toggle').setAttribute('aria-expanded',String(noticeOpen));$('notice-toggle').textContent=noticeOpen?'Reminder Centre लपवा':'Reminder Centre दाखवा';renderNotice();if(noticeOpen)ensureGuard();});
 $('privacy').addEventListener('click',()=>{
- privateMode=!privateMode;$('privacy').setAttribute('aria-pressed',String(privateMode));
+ invalidateReadWork();privateMode=!privateMode;$('privacy').setAttribute('aria-pressed',String(privateMode));
  $('privacy').textContent=privateMode?'गोपनीयता मोड बंद करा':'गोपनीयता मोड';
  if(privateMode){$('query').value='';$('dash-query').value='';$('customer').replaceChildren();$('message').textContent='';render();}
  else customerList();
@@ -776,7 +797,7 @@ if(secureMode){
  $('business-content').querySelector('.badge').textContent='Encrypted synthetic demo';
  const status=message=>{$('secure-status').textContent=message;};
  function clearWorkspace(){
-  secureActive=false;privateMode=true;navState=transition(navState,{type:'lock'}).state;b=new BusinessLedger(owner);selected='';tab='ledger';
+  invalidateReadWork();secureActive=false;privateMode=true;navState=transition(navState,{type:'lock'}).state;b=new BusinessLedger(owner);selected='';tab='ledger';
   $('query').value='';$('dash-query').value='';$('customer').replaceChildren();$('message').textContent='';
   $('secure-head').value='';$('secure-key').value='';$('secure-pin').value='';$('secure-restore-key').value='';$('secure-file').value='';
   $('secure-key').type='password';$('secure-vault').replaceChildren();$('secure-vault').hidden=true;

@@ -62,3 +62,13 @@ test('zero assessment is distinct from missing; promise alert and filters valida
  for(const f of [{job:'bad'},{sort:'bad'},{type:'bad'},{payment:'bad'},{asOf:'2026-02-30'}])assert.throws(()=>view(b,f));
  const w=widgetLayout();assert.equal(w.length,5);assert.throws(()=>widgetLayout([...w.slice(0,4),w[0]]),/DASH_WIDGETS/);assert.equal(widgetLayout(w.map(x=>({...x,visible:false}))).every(x=>!x.visible),true);
 });
+test('revision scoped read model reuses financial projections, invalidates on append, reset and branch replacement',async()=>{
+ const {clearDashboardReadModel}=await import('../../packages/accounts/src/dashboard.mjs');
+ const b=seed();const first=view(b),filtered=view(b,{query:'Meera'});
+ assert.strictEqual(first.balances,filtered.balances);assert.strictEqual(first.cash,filtered.cash);assert.equal(filtered.customers.length,1);
+ const duplicate=b.commit([assess('a1','l1')],b.revision);assert.equal(duplicate.posted,0);assert.strictEqual(view(b).balances,first.balances);
+ commit(b,pay('next','l1',1000n,[{month:'2026-12',amount:1000n}]));const next=view(b);
+ assert.notStrictEqual(next.balances,first.balances);assert.equal(next.balances.due,first.balances.due-1000n);
+ const restored=BusinessLedger.restore(owner,b.snapshot());assert.deepEqual(view(restored),next);assert.notStrictEqual(view(restored).balances,next.balances);
+ clearDashboardReadModel(b);assert.notStrictEqual(view(b).balances,next.balances);assert.deepEqual(view(b),next);
+});

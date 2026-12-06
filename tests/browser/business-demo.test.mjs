@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
 const {chromium}=createRequire(import.meta.url)('playwright-core');
 let server,browser,url;
 before(async()=>{
@@ -363,4 +364,17 @@ test('smart review, exact portfolio scenario and redacted Guardian are read-only
  await page.locator('#guardian-toggle').click();assert.match(await page.locator('#guardian').textContent(),/Independent posting balance check: PASS/);
  assert.equal(await page.locator('#summary').textContent(),before);
  await page.locator('#privacy').click();assert.equal(await page.locator('[data-smart-tools],[data-intelligence],[data-universal-search]').count(),0);assert.equal(await page.locator('#guardian').textContent(),'');assert.deepEqual(errors,[]);
+});
+test('Guardian worker verifies actual double-entry hash chain, independent head comparison, privacy clears proof',async t=>{
+ const page=await browser.newPage();t.after(()=>page.close());const errors=[];page.on('pageerror',e=>errors.push(e.message));let workerCount=0;page.on('worker',()=>workerCount++);
+ await page.goto(url);await page.locator('#guardian-toggle').click();const action=page.getByRole('button',{name:'Verify hash chain in background'}),proof=page.locator('#guardian [role=status]');
+ await action.click();await page.waitForFunction(()=>document.querySelector('#guardian [role=status]')?.textContent.includes('SHA-256 head'));
+ const head=(await proof.textContent()).match(/SHA-256 head ([a-f0-9]{64})/)[1];assert.match(await proof.textContent(),/Independent head not supplied/);assert(workerCount>=1);
+ const expected=page.getByLabel('Optional independently retained proof head');await expected.fill(head);await action.click();await page.waitForFunction(()=>document.querySelector('#guardian [role=status]')?.textContent.includes('Matches retained head'));
+ await expected.evaluate(n=>{n.value='0'.repeat(64);n.dispatchEvent(new Event('input'));});assert.equal(await expected.inputValue(),'0'.repeat(64));await action.click();await page.waitForFunction(()=>document.querySelector('#guardian [role=status]')?.textContent.includes('MISMATCH'));
+ const digest=parts=>createHash('sha256').update(JSON.stringify(parts)).digest('hex'),genesis=k=>digest(['vyaj-ledger-chain-v1','demo','business-integrated-v1',k]);
+ const known=digest(['vyaj-ledger-proof-v1','demo','business-integrated-v1',0,0,genesis('events'),genesis('postings')]);
+ await expected.evaluate((n,value)=>{n.value=value;n.dispatchEvent(new Event('input'));},known);await page.getByLabel('Retained proof revision (optional)').fill('0');await action.click();
+ await page.waitForFunction(()=>document.querySelector('#guardian [role=status]')?.textContent.includes('Matches retained head at revision 0'));
+ await page.locator('#privacy').click();assert.equal(await page.locator('#guardian').textContent(),'');assert.deepEqual(errors,[]);
 });

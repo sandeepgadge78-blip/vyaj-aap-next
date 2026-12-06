@@ -325,3 +325,13 @@ test('Firebase owner gateway composition revokes actual IndexedDB business sessi
  },{name:'vyaj-demo-business-'+f.data.name.slice(10)+'-firebase',bytes:f.data.bytes,profile});
  assert.deepEqual(result,{revision:'1',cleared:true,locked:true,denied:true,unsubscribed:1});
 });
+test('read model cannot mask another tab commit or bypass lock',async t=>{
+ const f=await fixture(t),p=await open(f),q=await open(f),i=await f.call(p,'initialize');
+ const head=await f.call(p,'commit',[profile,loan],0n,i.anchor),filters={month:'2026-12',asOf:date};
+ const first=await f.call(p,'dashboard',head.anchor,filters);assert.equal(first.data.balances.loanPrincipal,6500000n);
+ const same=await f.call(p,'dashboard',head.anchor,{...filters,query:'synthetic'});assert.deepEqual(first.data.balances,same.data.balances);
+ const next=await f.call(q,'commit',[{owner,id:'extra',date,kind:'finance',event:{id:'extra',date,kind:'assess',loan:'l'}}],head.revision,head.anchor);
+ await assert.rejects(f.call(p,'dashboard',head.anchor,filters),/ANCHOR_CONFLICT/);
+ const updated=await f.call(p,'dashboard',next.anchor,filters);assert.equal(updated.data.balances.due,650000n);
+ await f.call(p,'lock');await assert.rejects(f.call(p,'dashboard',next.anchor,filters),/SESSION_DENIED/);
+});

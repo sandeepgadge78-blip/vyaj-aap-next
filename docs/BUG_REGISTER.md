@@ -13,4 +13,4 @@ Status open for new implementation unless verified by tests.
 - BACKUP-01 OAuth token expiry/background restrictions; catch-up, visible status.
 - SEC-01 prior demo backup secret visible in screenshot, replacement observed; verify old revoked, never persist or use disclosed value.
 - REPORT-01 old PDF Letter page size and repeated totals; true A4 and labeled totals.
-No claimed fixes yet. New runtime not implemented.
+Historical baseline retained. Current audit: local NAV-01 repeated Back regression, FIN-01 exact canonical finance/projection cases, FIN-02 duplicate retry, LEG-01/02/04 local guarded replay, and REPORT-01 browser A4/grouped totals have evidence; native/legacy/remote acceptance remains open. LEG-03/05/06, CLOUD-01, BACKUP-01 and SEC-01 external gates are not closed. See `FINAL_AUDIT.md` for new findings A-01–A-07 and exact current evidence.
