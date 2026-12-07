@@ -5,7 +5,9 @@ export default [
       ecmaVersion: 2024,
       sourceType: 'module',
       globals: {
+        atob: 'readonly',
         Blob: 'readonly',
+        btoa: 'readonly',
         Buffer: 'readonly',
         clearTimeout: 'readonly',
         console: 'readonly',
@@ -22,6 +24,7 @@ export default [
         navigator: 'readonly',
         performance: 'readonly',
         process: 'readonly',
+        Response: 'readonly',
         setTimeout: 'readonly',
         structuredClone: 'readonly',
         TextDecoder: 'readonly',
