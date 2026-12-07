@@ -2,8 +2,9 @@ import {useMemo, useState, type FormEvent} from 'react';
 import type {CustomerTab} from '../../navigation/core.js';
 import type {FinancialEvent} from '@vyaj/finance/unified.js';
 import {settlementQuote} from '@vyaj/finance/settlement.js';
-import type {CustomerProfileMeta, LoanSummary} from '../engine.js';
+import {allocateDuesFifo, type AppPreferences, type CustomerProfileMeta, type LoanSummary} from '../engine.js';
 import {formatInr, matchesMarathiSearch, parseRateStrict, parseRupeesStrict, safeId, todayIst, validCalendarDate} from '../money.js';
+import {buildPassbookA4Html, buildReceiptQr, buildVachanChitthiA4Html, printHtmlA4} from '../reports.js';
 
 interface CustomersListProps {
   loans: LoanSummary[];
@@ -242,6 +243,7 @@ export function CustomersListScreen({
 
 interface CustomerDetailProps {
   loan: LoanSummary;
+  prefs: AppPreferences;
   activeYm: string;
   tab: CustomerTab;
   hideAmounts: boolean;
@@ -253,6 +255,7 @@ interface CustomerDetailProps {
 
 export function CustomerDetailScreen({
   loan,
+  prefs,
   activeYm,
   tab,
   hideAmounts,
@@ -280,6 +283,9 @@ export function CustomerDetailScreen({
   const [promNote, setPromNote] = useState('');
 
   const [settleDate, setSettleDate] = useState(todayIst());
+  const [passbookTab, setPassbookTab] = useState<'all' | 'principal' | 'interest'>('all');
+  const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [walletActionAmt, setWalletActionAmt] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -338,15 +344,16 @@ export function CustomerDetailScreen({
       const amtP = parseRupeesStrict(payAmount);
       if (amtP <= 0n) throw new Error('रक्कम ₹0 पेक्षा जास्त असावी.');
       const prinP = payToPrincipal.trim() ? parseRupeesStrict(payToPrincipal) : 0n;
-      let duePayP = 0n;
+      let dues: {month: string; amount: bigint}[] = [];
       let advanceP = 0n;
       const availForDueOrAdv = amtP - prinP;
       if (availForDueOrAdv < 0n) throw new Error('मुद्दल कपात एकूण रकमेपेक्षा जास्त असू शकत नाही.');
       if (sendToWallet) {
         advanceP = availForDueOrAdv;
       } else {
-        duePayP = availForDueOrAdv <= loan.due ? availForDueOrAdv : loan.due;
-        advanceP = availForDueOrAdv - duePayP;
+        const alloc = allocateDuesFifo(loan.duesByMonth, d.slice(0, 7), availForDueOrAdv);
+        dues = alloc.dues;
+        advanceP = alloc.remaining;
       }
       const ev: FinancialEvent = {
         id: safeId('pay'),
@@ -361,7 +368,7 @@ export function CustomerDetailScreen({
           amount: amtP,
           medium: payMedium,
           split: {
-            dues: duePayP > 0n ? [{month: d.slice(0, 7), amount: duePayP}] : [],
+            dues,
             principal: prinP
           },
           advance: advanceP
@@ -407,6 +414,83 @@ export function CustomerDetailScreen({
         }
       }]);
       setMsg(`${effectiveYm} पासून नवीन व्याजदर लागू झाला (मागील हिशोब सुरक्षित).`);
+    });
+  }
+
+  async function handleWalletApply() {
+    await runAction(async () => {
+      const d = validCalendarDate(payDate);
+      const amtP = walletActionAmt.trim() ? parseRupeesStrict(walletActionAmt) : (loan.wallet <= loan.due ? loan.wallet : loan.due);
+      if (amtP <= 0n || amtP > loan.wallet) throw new Error('वॉलेट शिल्लक अपुरी आहे.');
+      const alloc = allocateDuesFifo(loan.duesByMonth, d.slice(0, 7), amtP);
+      const prinPart = alloc.remaining;
+      if (prinPart > loan.actualPrincipal) throw new Error('रक्कम एकूण मुद्दल व व्याजापेक्षा जास्त आहे.');
+      const id = safeId('wapply');
+      await onCommit([{
+        id, date: d, kind: 'collect', loan: loan.id,
+        effectiveMonth: prinPart > 0n ? d.slice(0, 7) : null,
+        command: {id, date: d, kind: 'apply', amount: amtP, split: {dues: alloc.dues, principal: prinPart}}
+      }]);
+      setWalletActionAmt('');
+      setMsg('वॉलेटमधील रक्कम हिशोबात जमा झाली.');
+    });
+  }
+
+  async function handleWalletRefund() {
+    await runAction(async () => {
+      const d = validCalendarDate(payDate);
+      const amtP = walletActionAmt.trim() ? parseRupeesStrict(walletActionAmt) : loan.wallet;
+      if (amtP <= 0n || amtP > loan.wallet) throw new Error('वॉलेट परत रक्कम अवैध आहे.');
+      const id = safeId('wref');
+      await onCommit([{id, date: d, kind: 'collect', loan: loan.id, effectiveMonth: null, command: {id, date: d, kind: 'refund', amount: amtP, medium: payMedium}}]);
+      setWalletActionAmt('');
+      setMsg('वॉलेटमधील रक्कम परत केली.');
+    });
+  }
+
+  async function handleCompoundPastDue() {
+    await runAction(async () => {
+      const d = validCalendarDate(payDate);
+      const id = safeId('cmp');
+      await onCommit([{id, date: d, kind: 'collect', loan: loan.id, effectiveMonth: d.slice(0, 7), command: {id, date: d, kind: 'compound'}}]);
+      setMsg(`${d.slice(0, 7)} साठी मागील बाकी व्याज मुद्दलात चक्रवाढ झाले.`);
+    });
+  }
+
+  async function handleForecloseCommit() {
+    await runAction(async () => {
+      const d = validCalendarDate(settleDate);
+      const ym = d.slice(0, 7);
+      const events: FinancialEvent[] = [];
+      let remDues = loan.due;
+      let remPrin = loan.actualPrincipal;
+      let duesList = [...loan.duesByMonth];
+
+      if (loan.wallet > 0n && remDues + remPrin > 0n) {
+        const wBudget = loan.wallet <= remDues + remPrin ? loan.wallet : remDues + remPrin;
+        const alloc = allocateDuesFifo(duesList, ym, wBudget);
+        const wPrin = alloc.remaining <= remPrin ? alloc.remaining : remPrin;
+        const wTotal = alloc.allocated + wPrin;
+        if (wTotal > 0n) {
+          const wid = safeId('setw');
+          events.push({id: wid, date: d, kind: 'collect', loan: loan.id, effectiveMonth: wPrin > 0n ? ym : null, command: {id: wid, date: d, kind: 'apply', amount: wTotal, split: {dues: alloc.dues, principal: wPrin}}});
+          remDues -= alloc.allocated;
+          remPrin -= wPrin;
+          duesList = duesList.map(x => {
+            const used = alloc.dues.find(a => a.month === x.month)?.amount ?? 0n;
+            return {month: x.month, due: x.due - used};
+          }).filter(x => x.due > 0n);
+        }
+      }
+      if (remDues + remPrin > 0n) {
+        const alloc = allocateDuesFifo(duesList, ym, remDues);
+        const totalCash = alloc.allocated + remPrin;
+        const pid = safeId('setp');
+        events.push({id: pid, date: d, kind: 'collect', loan: loan.id, effectiveMonth: remPrin > 0n ? ym : null, command: {id: pid, date: d, kind: 'payment', amount: totalCash, medium: payMedium, split: {dues: alloc.dues, principal: remPrin}, advance: 0n}});
+      }
+      if (events.length > 0) await onCommit(events);
+      onSaveMeta({...loan.meta, closed: true});
+      setMsg('खाते पूर्ण सेटलमेंटसह बंद केले.');
     });
   }
 
@@ -551,6 +635,29 @@ export function CustomerDetailScreen({
             </div>
             <button type="submit" disabled={busy}>दर बदला</button>
           </form>
+
+          <div className="card stack">
+            <strong>Advance Wallet ({formatInr(loan.wallet, hideAmounts)}) व चक्रवाढ</strong>
+            <div className="row">
+              <input
+                style={{maxWidth: 180}}
+                placeholder="वॉलेट रक्कम (ऐच्छिक)"
+                value={walletActionAmt}
+                onChange={e => setWalletActionAmt(e.target.value)}
+              />
+              <button type="button" data-testid="btn-wallet-apply" disabled={busy || loan.wallet === 0n} onClick={handleWalletApply}>
+                वॉलेटमधून जमा (Apply)
+              </button>
+              <button type="button" data-testid="btn-wallet-refund" disabled={busy || loan.wallet === 0n} onClick={handleWalletRefund}>
+                वॉलेट परत (Refund)
+              </button>
+              {loan.compoundEnabled && (
+                <button type="button" data-testid="btn-compound-run" disabled={busy || loan.due === 0n} onClick={handleCompoundPastDue}>
+                  मागील बाकी चक्रवाढ करा
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -596,39 +703,102 @@ export function CustomerDetailScreen({
         </div>
       )}
 
-      {tab === 'tools' && (
-        <div className="card stack">
-          <strong>खाते बंद (Foreclosure Quote)</strong>
-          <div className="field" style={{maxWidth: 220}}>
-            <label>सेटलमेंट दिनांक ({activeYm} मधील)</label>
-            <input type="date" value={settleDate} onChange={e => setSettleDate(e.target.value)} />
-          </div>
-          {quote ? (
-            <div className="grid">
-              <div className="card">
-                <small>दिवसांनुसार (Pro-Rata · {quote.daysElapsed}/{quote.daysInMonth} दिवस)</small>
-                <div className="metric-val">{formatInr(quote.proRata.payable, hideAmounts)}</div>
-                <small style={{color: 'var(--muted)'}}>व्याज: {formatInr(quote.proRata.interest, hideAmounts)} · Wallet वजा: {formatInr(quote.proRata.walletApplied, hideAmounts)}</small>
+      {tab === 'tools' && (() => {
+        const pbFiltered = loan.events.filter(ev => {
+          if (passbookTab === 'principal') return ev.kind === 'open-loan' || ev.kind === 'convert-udhaari' || ev.principalDelta !== 0n;
+          if (passbookTab === 'interest') return ev.kind === 'assess' || ev.kind === 'collect' || ev.kind === 'terms';
+          return true;
+        });
+        const qr = buildReceiptQr(prefs, loan.meta.name, loan.due > 0n ? loan.due : loan.monthInterest);
+        return (
+          <div className="stack">
+            <div className="card stack" data-testid="passbook-card">
+              <div className="row" style={{justifyContent: 'space-between'}}>
+                <strong>ग्राहक पासबुक ({pbFiltered.length})</strong>
+                <div className="row">
+                  <button type="button" data-testid="btn-open-receipt" onClick={() => setShowReceiptModal(true)}>डिजिटल पावती + QR</button>
+                  <button type="button" data-testid="btn-print-passbook" onClick={() => printHtmlA4(buildPassbookA4Html(loan, prefs, passbookTab))}>पासबुक PDF</button>
+                  <button type="button" data-testid="btn-print-vachan" onClick={() => printHtmlA4(buildVachanChitthiA4Html(loan, prefs))}>वचनचिट्ठी</button>
+                </div>
               </div>
-              <div className="card">
-                <small>पूर्ण महिना सेटलमेंट</small>
-                <div className="metric-val">{formatInr(quote.full.payable, hideAmounts)}</div>
-                <small style={{color: 'var(--muted)'}}>व्याज: {formatInr(quote.full.interest, hideAmounts)} · Wallet वजा: {formatInr(quote.full.walletApplied, hideAmounts)}</small>
+              <div className="row">
+                {([['all', 'सर्व'], ['principal', 'मुद्दल'], ['interest', 'व्याज/जमा']] as const).map(([tKey, tLbl]) => (
+                  <button key={tKey} type="button" className={passbookTab === tKey ? 'active' : ''} onClick={() => setPassbookTab(tKey)}>{tLbl}</button>
+                ))}
+              </div>
+              <div style={{overflowX: 'auto'}}>
+                <table>
+                  <thead><tr><th>तारीख</th><th>तपशील</th><th>रक्कम</th></tr></thead>
+                  <tbody>
+                    {[...pbFiltered].reverse().map(ev => (
+                      <tr key={ev.id}>
+                        <td>{ev.date}</td>
+                        <td>{ev.label}</td>
+                        <td>{formatInr(ev.amountPaise, hideAmounts)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
-          ) : (
-            <p style={{color: 'var(--muted)'}}>कोटेशन पाहण्यासाठी {activeYm} महिन्यातील तारीख निवडा.</p>
-          )}
-          <div className="row">
-            <button
-              type="button"
-              onClick={() => onSaveMeta({...loan.meta, closed: !loan.meta.closed})}
-            >
-              {loan.meta.closed ? 'खाते पुन्हा सुरू करा' : 'खाते बंद चिन्हांकित करा'}
-            </button>
+
+            <div className="card stack">
+              <strong>खाते बंद (Foreclosure Quote व Settlement)</strong>
+              <div className="field" style={{maxWidth: 220}}>
+                <label>सेटलमेंट दिनांक ({activeYm} मधील)</label>
+                <input type="date" value={settleDate} onChange={e => setSettleDate(e.target.value)} />
+              </div>
+              {quote ? (
+                <div className="grid">
+                  <div className="card">
+                    <small>दिवसांनुसार (Pro-Rata · {quote.daysElapsed}/{quote.daysInMonth} दिवस)</small>
+                    <div className="metric-val">{formatInr(quote.proRata.payable, hideAmounts)}</div>
+                    <small style={{color: 'var(--muted)'}}>व्याज: {formatInr(quote.proRata.interest, hideAmounts)} · Wallet वजा: {formatInr(quote.proRata.walletApplied, hideAmounts)}</small>
+                  </div>
+                  <div className="card">
+                    <small>पूर्ण महिना सेटलमेंट</small>
+                    <div className="metric-val">{formatInr(quote.full.payable, hideAmounts)}</div>
+                    <small style={{color: 'var(--muted)'}}>व्याज: {formatInr(quote.full.interest, hideAmounts)} · Wallet वजा: {formatInr(quote.full.walletApplied, hideAmounts)}</small>
+                  </div>
+                </div>
+              ) : (
+                <p style={{color: 'var(--muted)'}}>कोटेशन पाहण्यासाठी {activeYm} महिन्यातील तारीख निवडा.</p>
+              )}
+              <div className="row">
+                {!loan.meta.closed && (
+                  <button type="button" className="primary" data-testid="btn-foreclose-commit" disabled={busy} onClick={handleForecloseCommit}>
+                    पूर्ण सेटलमेंट जमा करून खाते बंद करा
+                  </button>
+                )}
+                <button type="button" onClick={() => onSaveMeta({...loan.meta, closed: !loan.meta.closed})}>
+                  {loan.meta.closed ? 'खाते पुन्हा सुरू करा' : 'फक्त बंद चिन्हांकित करा'}
+                </button>
+              </div>
+            </div>
+
+            {showReceiptModal && (
+              <div className="modal-backdrop" onClick={() => setShowReceiptModal(false)}>
+                <div className="modal-card stack" data-testid="digital-receipt-modal" onClick={e => e.stopPropagation()}>
+                  <div className="row" style={{justifyContent: 'space-between'}}>
+                    <strong>डिजिटल पावती — {loan.meta.name}</strong>
+                    <button type="button" onClick={() => setShowReceiptModal(false)}>बंद</button>
+                  </div>
+                  <div>सध्याचे मुद्दल: <strong>{formatInr(loan.actualPrincipal, hideAmounts)}</strong></div>
+                  <div>बाकी व्याज: <strong>{formatInr(loan.due, hideAmounts)}</strong></div>
+                  {qr.svgUrl ? (
+                    <div className="stack" style={{alignItems: 'center'}}>
+                      <img src={qr.svgUrl} alt="Offline UPI QR" data-testid="offline-upi-qr" style={{width: 180, height: 180, background: '#fff', padding: 8, borderRadius: 10}} />
+                      <small style={{color: 'var(--muted)'}}>१००% ऑफलाइन UPI QR ({prefs.upiId})</small>
+                    </div>
+                  ) : (
+                    <p style={{color: 'var(--warn)', margin: 0}}>UPI QR साठी सेटिंग्जमध्ये तुमचा UPI ID नोंदवा.</p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

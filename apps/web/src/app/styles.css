@@ -102,3 +102,22 @@ th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--bord
 .error-box { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger); background: rgba(239,68,68,0.12); color: #fecaca; }
 :root[data-theme='light'] .error-box { color: #991b1b; }
 .info-box { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--accent); background: rgba(56,189,248,0.1); }
+
+#printArea { display: none; }
+
+@media print {
+  @page { size: A4 portrait; margin: 9mm 8mm; }
+  html, body { background: #ffffff !important; color: #000000 !important; color-scheme: light !important; }
+  body > *:not(#printArea) { display: none !important; }
+  #printArea { display: block !important; background: #ffffff !important; color: #000000 !important; font-size: 10pt; }
+  .pw-head { border-bottom: 1.5px solid #000; padding-bottom: 6px; margin-bottom: 8px; }
+  .pw-title { font-size: 14pt; font-weight: 700; }
+  .pw-sub { font-size: 9pt; color: #333; }
+  .pw-kpi { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; font-size: 9.5pt; }
+  .pw-sec-title { font-size: 11pt; font-weight: 700; margin: 12px 0 4px; }
+  table.pw-tbl { width: 100%; border-collapse: collapse; font-size: 9pt; }
+  table.pw-tbl th, table.pw-tbl td { border: 1px solid #444; padding: 4px 5px; text-align: left; }
+  table.pw-tbl th { background: #efefef !important; }
+  table.pw-tbl tr { break-inside: avoid; }
+  .pw-num { text-align: right !important; white-space: nowrap; }
+}

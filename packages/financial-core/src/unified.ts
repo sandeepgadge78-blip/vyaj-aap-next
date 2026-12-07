@@ -12,6 +12,7 @@ export type FinancialEvent=EventBase & Readonly<
  {kind:'assess';loan:string}|
  {kind:'collect';loan:string;command:Command;effectiveMonth:string|null}|
  {kind:'udhaari';command:UdhaariCommand}|
+ {kind:'convert-udhaari';udhaari:string;loan:string;terms:Terms;compoundEnabled:boolean}|
  {kind:'manual';entry:Entry}|
  {kind:'reverse-manual';target:string}|
  {kind:'lock';through:string}
@@ -62,6 +63,7 @@ function unpack(wire:string):FinancialEvent{
       exact(e,[...base,'loan','command','effectiveMonth']);const c=e.command;
       switch(c.kind){
         case 'disburse':case 'refund':exact(c,[...base,'amount','medium']);break;
+        case 'convert-in':exact(c,[...base,'amount']);break;
         case 'payment':case 'apply':
           exact(c,c.kind==='payment'?[...base,'amount','medium','split','advance']:[...base,'amount','split']);
           exact(c.split,['dues','principal']);if(!Array.isArray(c.split.dues))throw new RangeError('EVENT_FIELDS');
@@ -72,6 +74,7 @@ function unpack(wire:string):FinancialEvent{
       }break;
     }
     case 'udhaari':exact(e,[...base,'command']);exact(e.command,[...base,'account','amount',e.command.kind==='convert'?'destination':'medium']);break;
+    case 'convert-udhaari':exact(e,[...base,'udhaari','loan','terms','compoundEnabled']);break;
     case 'manual':exact(e,[...base,'entry']);exact(e.entry,['id','date','postings']);if(!Array.isArray(e.entry.postings))throw new RangeError('EVENT_FIELDS');for(const p of e.entry.postings)exact(p,['account','debit','credit']);break;
     case 'reverse-manual':exact(e,[...base,'target']);break;
     case 'lock':exact(e,[...base,'through']);break;
@@ -92,7 +95,8 @@ class Projection{
       if(loan!==null&&account!=='cash'&&account!=='bank'){
         if(account==='income'){account='interest-income';kind='income';}
         else{if(account==='wallet')kind='liability';account='L:'+loan+':'+account;}
-      }else if(account==='capital')kind='equity';else if(account==='expense')kind='expense';
+      }else if(account.startsWith('loan:'))account='L:'+account.slice(5)+':principal';
+      else if(account==='capital')kind='equity';else if(account==='expense')kind='expense';
       if(!this.catalog.has(account))this.catalog.set(account,Object.freeze({id:account,kind,liquid:false}));
       return Object.freeze({...p,account});
     });
@@ -134,6 +138,19 @@ class Projection{
         if(c.kind==='convert')throw new Error('CONVERSION_NOT_INTEGRATED');
         this.udhaari.execute(c,this.udhaari.revision);this.udIds.add(c.account);this.#entry(this.udhaari.entries().at(-1)!);break;
       }
+      case 'convert-udhaari':{
+        const udAcc=id(e.udhaari),loan=id(e.loan),uView=this.udhaari.view(udAcc);
+        if(!uView)throw new Error('ACCOUNT_STATE');
+        if(uView.status==='converted')throw new Error('ACCOUNT_CONVERTED');
+        if(uView.outstanding<=0n)throw new Error('ZERO_OUTSTANDING');
+        if(this.loans.has(loan))throw new Error('LOAN_EXISTS');
+        const amount=uView.outstanding;
+        const timeline=new PrincipalTimeline(amount,ym,e.terms),ledger=new CollectionLedger(e.compoundEnabled);
+        this.udhaari.execute({id:key,account:udAcc,date:e.date,kind:'convert',amount,destination:loan},this.udhaari.revision);
+        ledger.execute({id:key,date:e.date,kind:'convert-in',amount},0n);
+        this.loans.set(loan,{timeline,ledger,assessed:new Set(),effective:ym,start:ym});
+        this.#entry(this.udhaari.entries().at(-1)!);break;
+      }
       case 'manual':if(e.entry.id!==key||e.entry.date!==e.date)throw new Error('COMMAND_BINDING');this.manual.append(e.entry,this.manual.revision);this.#entry(this.manual.entries().at(-1)!);break;
       case 'reverse-manual':this.manual.reverse(key,id(e.target,128),e.date,this.manual.revision);this.#entry(this.manual.entries().at(-1)!);break;
       case 'lock':{
@@ -157,6 +174,7 @@ class Projection{
     return Object.freeze({ok:true,events:this.ids.size,entries:this.journal.length,accounts:balances.size});
   }
   loan(key:string,ym:string){const l=this.#loan(key);return Object.freeze({actualPrincipal:l.ledger.principal,wallet:l.ledger.wallet,due:l.ledger.due,month:l.timeline.view(ym)});}
+  loanDues(key:string){const l=this.#loan(key);return Object.freeze([...l.assessed].sort().map(ym=>Object.freeze({month:ym,due:l.ledger.dueFor(ym)})).filter(x=>x.due>0n));}
 }
 // संपूर्ण batch स्वतंत्र projection मध्ये replay; त्रुटी आल्यास मूळ state अजिबात बदलत नाही.
 export class UnifiedLedger{
@@ -174,6 +192,7 @@ export class UnifiedLedger{
   snapshot():readonly string[]{return Object.freeze([...this.#log]);}
   entries():readonly Entry[]{return Object.freeze([...this.#state.journal]);}
   loan(key:string,ym:string){return this.#state.loan(key,ym);}
+  loanDues(key:string){return this.#state.loanDues(key);}
   udhaari(key:string){return this.#state.udhaari.view(key);}
   report(from:string,to:string){return this.#state.report(from,to);}
   reconcile(){return this.#state.reconcile();}

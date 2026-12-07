@@ -1,16 +1,18 @@
 import {useState, type FormEvent} from 'react';
 import type {FinancialEvent} from '@vyaj/finance/unified.js';
-import type {LoanSummary, PortfolioView, UdhaariSummary} from '../engine.js';
-import {formatInr, parseRupeesStrict, safeId, todayIst, validCalendarDate} from '../money.js';
+import {allocateDuesFifo, type CustomerProfileMeta, type LoanSummary, type PortfolioView, type UdhaariSummary} from '../engine.js';
+import {formatInr, parseRateStrict, parseRupeesStrict, safeId, todayIst, validCalendarDate} from '../money.js';
 
 interface UdhaariScreenProps {
   items: UdhaariSummary[];
   hideAmounts: boolean;
   onCommit: (events: readonly FinancialEvent[]) => Promise<void>;
   onSaveUdhaariMeta: (id: string, name: string, mobile: string) => void;
+  onSaveConvertedLoanMeta: (meta: CustomerProfileMeta) => void;
+  onOpenLoan: (loanId: string) => void;
 }
 
-export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta}: UdhaariScreenProps) {
+export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta, onSaveConvertedLoanMeta, onOpenLoan}: UdhaariScreenProps) {
   const [tab, setTab] = useState<'pending' | 'paid'>('pending');
   const [name, setName] = useState('');
   const [mobile, setMobile] = useState('');
@@ -18,6 +20,10 @@ export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta}:
   const [medium, setMedium] = useState<'cash' | 'upi' | 'bank'>('cash');
   const [date, setDate] = useState(todayIst());
   const [actionAmt, setActionAmt] = useState<Record<string, string>>({});
+  const [convertTarget, setConvertTarget] = useState<UdhaariSummary | null>(null);
+  const [convRate, setConvRate] = useState('2');
+  const [convPeriod, setConvPeriod] = useState<'monthly' | 'daily' | 'yearly'>('monthly');
+  const [convMethod, setConvMethod] = useState<'reducing' | 'flat'>('reducing');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -69,6 +75,49 @@ export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta}:
     }
   }
 
+  async function handleConvert(e: FormEvent) {
+    e.preventDefault();
+    if (!convertTarget) return;
+    setErr(null); setBusy(true);
+    try {
+      const rateScaled = parseRateStrict(convRate);
+      const d = validCalendarDate(todayIst());
+      const loanId = safeId('loan');
+      await onCommit([{
+        id: safeId('conv'),
+        date: d,
+        kind: 'convert-udhaari',
+        udhaari: convertTarget.id,
+        loan: loanId,
+        terms: {
+          rate: rateScaled,
+          period: convPeriod,
+          method: convMethod,
+          flatBase: convMethod === 'flat' ? convertTarget.outstanding : null,
+          fixedMonthly: null
+        },
+        compoundEnabled: false
+      }]);
+      onSaveConvertedLoanMeta({
+        id: loanId,
+        name: convertTarget.name,
+        mobile: convertTarget.mobile,
+        guarantor: '',
+        jobType: 'other',
+        department: '',
+        note: `उधारीतून वर्ग (${convertTarget.date})`,
+        closed: false,
+        promises: []
+      });
+      setConvertTarget(null);
+      onOpenLoan(loanId);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'उधारी रूपांतरण अयशस्वी');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="stack" data-testid="udhaari-screen">
       <form className="card stack" onSubmit={handleAdd}>
@@ -114,10 +163,39 @@ export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta}:
               />
               <button type="button" className="primary" disabled={busy} onClick={() => handleRepayOrTopup(u, 'repay')}>परतफेड</button>
               <button type="button" disabled={busy} onClick={() => handleRepayOrTopup(u, 'topup')}>+ आणखी द्या</button>
+              <button type="button" data-testid={`ud-convert-${u.id}`} disabled={busy} onClick={() => setConvertTarget(u)}>व्याज खात्यात वर्ग</button>
             </div>
           )}
         </div>
       ))}
+
+      {convertTarget && (
+        <div className="modal-backdrop" onClick={() => setConvertTarget(null)}>
+          <form className="modal-card stack" data-testid="udhaari-convert-modal" onSubmit={handleConvert} onClick={e => e.stopPropagation()}>
+            <div className="row" style={{justifyContent: 'space-between'}}>
+              <strong>उधारी → व्याज खाते रूपांतरण ({convertTarget.name})</strong>
+              <button type="button" onClick={() => setConvertTarget(null)}>बंद</button>
+            </div>
+            <div>वर्ग होणारे मुद्दल (Non-cash): <strong>{formatInr(convertTarget.outstanding, hideAmounts)}</strong></div>
+            <div className="form-grid">
+              <div className="field"><label>व्याजदर (%)</label><input data-testid="conv-rate" value={convRate} onChange={e => setConvRate(e.target.value)} required /></div>
+              <div className="field">
+                <label>कालावधी</label>
+                <select value={convPeriod} onChange={e => setConvPeriod(e.target.value as 'monthly' | 'daily' | 'yearly')}>
+                  <option value="monthly">मासिक</option><option value="daily">दैनिक</option><option value="yearly">वार्षिक</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>पद्धत</label>
+                <select value={convMethod} onChange={e => setConvMethod(e.target.value as 'reducing' | 'flat')}>
+                  <option value="reducing">Reducing</option><option value="flat">Flat</option>
+                </select>
+              </div>
+            </div>
+            <button type="submit" className="primary" data-testid="conv-submit" disabled={busy}>व्याज खात्यात वर्ग करा</button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -170,6 +248,17 @@ export function CashbookScreen({portfolio, activeYm, hideAmounts, onCommit}: Cas
     }
   }
 
+  async function handleReverseManual(targetId: string) {
+    setErr(null); setBusy(true);
+    try {
+      await onCommit([{id: safeId('rev'), date: todayIst(), kind: 'reverse-manual', target: targetId}]);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'रद्द करणे अयशस्वी');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="stack" data-testid="cashbook-screen">
       <div className="grid">
@@ -216,13 +305,18 @@ export function CashbookScreen({portfolio, activeYm, hideAmounts, onCommit}: Cas
         <strong>Double-Entry Journal नोंदी ({portfolio.entries.length})</strong>
         <div style={{overflowX: 'auto'}}>
           <table>
-            <thead><tr><th>तारीख</th><th>ID</th><th>खाती व रक्कम</th></tr></thead>
+            <thead><tr><th>तारीख</th><th>ID</th><th>खाती व रक्कम</th><th>कृती</th></tr></thead>
             <tbody>
               {[...portfolio.entries].reverse().slice(0, 25).map(e => (
                 <tr key={e.id}>
                   <td>{e.date}</td>
                   <td><code>{e.id}</code></td>
                   <td>{e.postings.map(p => `${p.account}: ${p.debit > 0n ? '+' + formatInr(p.debit, hideAmounts) : '-' + formatInr(p.credit, hideAmounts)}`).join(' | ')}</td>
+                  <td>
+                    {portfolio.reversibleManualIds.includes(e.id) && (
+                      <button type="button" className="danger" disabled={busy} onClick={() => handleReverseManual(e.id)}>रद्द (Reverse)</button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -253,12 +347,11 @@ export function QuickCollectionScreen({loans, hideAmounts, onOpenCustomer, onCom
     try {
       const amtP = parseRupeesStrict(amounts[l.id] ?? '');
       const d = todayIst();
-      const duePay = amtP <= l.due ? amtP : l.due;
-      const adv = amtP - duePay;
+      const alloc = allocateDuesFifo(l.duesByMonth, d.slice(0, 7), amtP);
       const id = safeId('qc');
       await onCommit([{
         id, date: d, kind: 'collect', loan: l.id, effectiveMonth: null,
-        command: {id, date: d, kind: 'payment', amount: amtP, medium, split: {dues: duePay > 0n ? [{month: d.slice(0, 7), amount: duePay}] : [], principal: 0n}, advance: adv}
+        command: {id, date: d, kind: 'payment', amount: amtP, medium, split: {dues: alloc.dues, principal: 0n}, advance: alloc.remaining}
       }]);
       setAmounts(prev => ({...prev, [l.id]: ''}));
     } catch (error) {

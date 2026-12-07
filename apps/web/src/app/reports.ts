@@ -1,0 +1,216 @@
+import type {AppPreferences, LoanSummary, PortfolioView} from './engine.js';
+import {formatInr, todayIst} from './money.js';
+import {buildSafeUpiUri, generateQrSvgDataUrl} from './qrOffline.js';
+
+function esc(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function paiseDecimal(p: bigint): string {
+  const sign = p < 0n ? '-' : '';
+  const abs = p < 0n ? -p : p;
+  return `${sign}${abs / 100n}.${String(abs % 100n).padStart(2, '0')}`;
+}
+
+function rateString(rateScaled: bigint): string {
+  const whole = rateScaled / 10000n;
+  const frac = rateScaled % 10000n;
+  return frac === 0n ? whole.toString() : `${whole}.${String(frac).padStart(4, '0').replace(/0+$/, '')}`;
+}
+
+export function csvCell(value: unknown): string {
+  const raw = String(value ?? '');
+  const safe = /^[ \t\r]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function buildMonthlyCsvContent(portfolio: PortfolioView, activeYm: string): string {
+  const lines: string[] = [];
+  lines.push([
+    'क्र.', 'ग्राहक नाव', 'स्थिती', 'मोबाईल', 'जामीनदार', 'सध्याचे मुद्दल (₹)', 'दर (%)',
+    'प्रकार', `${activeYm} व्याज (₹)`, 'बाकी व्याज (₹)', 'वॉलेट (₹)', 'सुरुवात दिनांक', 'शेरा'
+  ].map(csvCell).join(','));
+
+  portfolio.loans.forEach((l, idx) => {
+    lines.push([
+      idx + 1,
+      l.meta.name,
+      l.meta.closed ? 'बंद' : (l.due === 0n ? 'पूर्ण जमा' : 'बाकी'),
+      l.meta.mobile,
+      l.meta.guarantor,
+      paiseDecimal(l.actualPrincipal),
+      rateString(l.terms.rate),
+      `${l.terms.period}/${l.terms.method}`,
+      paiseDecimal(l.monthInterest),
+      paiseDecimal(l.due),
+      paiseDecimal(l.wallet),
+      l.startDate,
+      l.meta.note
+    ].map(csvCell).join(','));
+  });
+
+  if (portfolio.udhaari.length > 0) {
+    lines.push('');
+    lines.push(['क्र.', 'उधारी व्यक्ती', 'मोबाईल', 'दिनांक', 'दिलेली (₹)', 'परत (₹)', 'बाकी (₹)', 'स्थिती', ''].map(csvCell).join(','));
+    portfolio.udhaari.forEach((u, idx) => {
+      lines.push([
+        idx + 1, u.name, u.mobile, u.date,
+        paiseDecimal(u.given), paiseDecimal(u.repaid), paiseDecimal(u.outstanding), u.status, ''
+      ].map(csvCell).join(','));
+    });
+  }
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+export function exportMonthlyCsv(portfolio: PortfolioView, activeYm: string): void {
+  const content = buildMonthlyCsvContent(portfolio, activeYm);
+  const blob = new Blob([content], {type: 'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `vyaj-hishob-${activeYm}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function printHtmlA4(htmlContent: string): void {
+  let area = document.getElementById('printArea');
+  if (!area) {
+    area = document.createElement('div');
+    area.id = 'printArea';
+    document.body.appendChild(area);
+  }
+  area.innerHTML = htmlContent;
+  window.print();
+}
+
+export function buildMasterMonthlyA4Html(portfolio: PortfolioView, prefs: AppPreferences, activeYm: string): string {
+  const rowsHtml = portfolio.loans.map((l, idx) => `
+    <tr>
+      <td>${idx + 1}</td>
+      <td><strong>${esc(l.meta.name)}</strong>${l.meta.mobile ? `<br><small>${esc(l.meta.mobile)}</small>` : ''}</td>
+      <td class="pw-num">${esc(formatInr(l.actualPrincipal, false))}</td>
+      <td class="pw-num">${esc(rateString(l.terms.rate))}% (${esc(l.terms.period)})</td>
+      <td class="pw-num">${esc(formatInr(l.monthInterest, false))}</td>
+      <td class="pw-num">${esc(formatInr(l.due, false))}</td>
+      <td class="pw-num">${esc(formatInr(l.wallet, false))}</td>
+      <td>${l.meta.closed ? 'बंद' : (l.due === 0n ? 'पूर्ण जमा' : 'बाकी')}</td>
+    </tr>
+  `).join('');
+
+  const udRows = portfolio.udhaari.map((u, idx) => `
+    <tr>
+      <td>${idx + 1}</td>
+      <td><strong>${esc(u.name)}</strong>${u.mobile ? `<br><small>${esc(u.mobile)}</small>` : ''}</td>
+      <td>${esc(u.date)}</td>
+      <td class="pw-num">${esc(formatInr(u.given, false))}</td>
+      <td class="pw-num">${esc(formatInr(u.repaid, false))}</td>
+      <td class="pw-num">${esc(formatInr(u.outstanding, false))}</td>
+      <td>${esc(u.status)}</td>
+    </tr>
+  `).join('');
+
+  return `
+    <div class="pw-head">
+      <div>
+        <div class="pw-title">${esc(prefs.bizName)} — मासिक मास्टर अहवाल (${esc(activeYm)})</div>
+        <div class="pw-sub">${esc(prefs.ownerName)} · दिनांक: ${esc(todayIst())} · खाती: ${portfolio.loans.length}</div>
+      </div>
+    </div>
+    <div class="pw-kpi">
+      <span>एकूण मुद्दल: <strong>${esc(formatInr(portfolio.totalPrincipal, false))}</strong></span>
+      <span>बाकी व्याज: <strong>${esc(formatInr(portfolio.totalDue, false))}</strong></span>
+      <span>व्याज उत्पन्न: <strong>${esc(formatInr(portfolio.interestIncome, false))}</strong></span>
+      <span>वॉलेट: <strong>${esc(formatInr(portfolio.totalWallet, false))}</strong></span>
+      <span>उधारी बाकी: <strong>${esc(formatInr(portfolio.totalUdhaariOutstanding, false))}</strong></span>
+    </div>
+    <table class="pw-tbl">
+      <thead><tr><th>क्र.</th><th>ग्राहक (मोबाईल)</th><th>मुद्दल</th><th>दर</th><th>${esc(activeYm)} व्याज</th><th>बाकी व्याज</th><th>वॉलेट</th><th>स्थिती</th></tr></thead>
+      <tbody>${rowsHtml || '<tr><td colspan="8">कोणतीही कर्जे नाहीत</td></tr>'}</tbody>
+      <tfoot><tr><td colspan="2"><strong>एकूण</strong></td><td class="pw-num"><strong>${esc(formatInr(portfolio.totalPrincipal, false))}</strong></td><td></td><td></td><td class="pw-num"><strong>${esc(formatInr(portfolio.totalDue, false))}</strong></td><td class="pw-num"><strong>${esc(formatInr(portfolio.totalWallet, false))}</strong></td><td></td></tr></tfoot>
+    </table>
+    ${portfolio.udhaari.length ? `
+      <div class="pw-sec-title">स्वतंत्र उधारी अहवाल (${portfolio.udhaari.length})</div>
+      <table class="pw-tbl">
+        <thead><tr><th>क्र.</th><th>व्यक्ती</th><th>दिनांक</th><th>दिलेली</th><th>परत</th><th>येणे बाकी</th><th>स्थिती</th></tr></thead>
+        <tbody>${udRows}</tbody>
+      </table>
+    ` : ''}
+  `;
+}
+
+export function buildPassbookA4Html(
+  loan: LoanSummary,
+  prefs: AppPreferences,
+  filter: 'all' | 'principal' | 'interest'
+): string {
+  const filtered = loan.events.filter(ev => {
+    if (filter === 'principal') return ev.kind === 'open-loan' || ev.kind === 'convert-udhaari' || ev.principalDelta !== 0n;
+    if (filter === 'interest') return ev.kind === 'assess' || ev.kind === 'collect' || ev.kind === 'terms';
+    return true;
+  });
+  const rows = filtered.map((ev, i) => `
+    <tr>
+      <td>${i + 1}</td>
+      <td>${esc(ev.date)}</td>
+      <td>${esc(ev.label)}</td>
+      <td class="pw-num">${esc(formatInr(ev.amountPaise, false))}</td>
+    </tr>
+  `).join('');
+
+  return `
+    <div class="pw-head">
+      <div>
+        <div class="pw-title">${esc(prefs.bizName)} — ग्राहक पासबुक (${esc(filter.toUpperCase())})</div>
+        <div class="pw-sub">ग्राहक: ${esc(loan.meta.name)} ${loan.meta.mobile ? `(${esc(loan.meta.mobile)})` : ''} · दिनांक: ${esc(todayIst())}</div>
+      </div>
+    </div>
+    <div class="pw-kpi">
+      <span>सध्याचे मुद्दल: <strong>${esc(formatInr(loan.actualPrincipal, false))}</strong></span>
+      <span>बाकी व्याज: <strong>${esc(formatInr(loan.due, false))}</strong></span>
+      <span>वॉलेट: <strong>${esc(formatInr(loan.wallet, false))}</strong></span>
+    </div>
+    <table class="pw-tbl">
+      <thead><tr><th>क्र.</th><th>दिनांक</th><th>तपशील</th><th>रक्कम</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="4">नोंदी नाहीत</td></tr>'}</tbody>
+    </table>
+  `;
+}
+
+export function buildVachanChitthiA4Html(loan: LoanSummary, prefs: AppPreferences): string {
+  return `
+    <div class="pw-head">
+      <div class="pw-title">वचनचिट्ठी (Promissory Note) — ${esc(prefs.bizName)}</div>
+      <div class="pw-sub">दिनांक: ${esc(todayIst())}</div>
+    </div>
+    <p style="line-height:1.8;font-size:13pt;">
+      मी, <strong>${esc(loan.meta.name)}</strong>
+      ${loan.meta.mobile ? `(मो. ${esc(loan.meta.mobile)})` : ''}
+      यांस कळवितो की, मी <strong>${esc(prefs.ownerName)}</strong> (${esc(prefs.bizName)}) यांचेकडून
+      दिनांक <strong>${esc(loan.startDate)}</strong> रोजी रक्कम
+      <strong>${esc(formatInr(loan.actualPrincipal, false))}</strong> व्याजाने घेतली आहे.
+      ${loan.meta.guarantor ? `जामीनदार: <strong>${esc(loan.meta.guarantor)}</strong>.` : ''}
+      सदर रक्कम व देय व्याज मागणीप्रमाणे परत करण्याचे मान्य आहे.
+    </p>
+    <div style="display:flex;justify-content:space-between;margin-top:48px;">
+      <div>घेणाऱ्याची सही: __________________</div>
+      <div>जामीनदाराची सही: __________________</div>
+    </div>
+  `;
+}
+
+export function buildReceiptQr(prefs: AppPreferences, loanName: string, amountPaise: bigint): {uri: string; svgUrl: string} {
+  if (!prefs.upiId.trim()) return {uri: '', svgUrl: ''};
+  const uri = buildSafeUpiUri({
+    upiId: prefs.upiId,
+    payeeName: prefs.bizName,
+    amountPaise,
+    note: `${loanName} Vyaj`
+  });
+  return {uri, svgUrl: generateQrSvgDataUrl(uri)};
+}

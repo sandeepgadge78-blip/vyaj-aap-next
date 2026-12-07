@@ -5,7 +5,7 @@ type Medium = 'cash'|'bank'|'upi';
 type Allocation = Readonly<{month:string; amount:bigint}>;
 type Split = Readonly<{dues:readonly Allocation[]; principal:bigint}>;
 export type Command = Readonly<{id:string; date:string} & (
-  {kind:'disburse'|'refund'; amount:bigint; medium:Medium} |
+  {kind:'disburse'|'refund'|'convert-in'; amount:bigint; medium?:Medium} |
   {kind:'accrue'; amount:bigint} |
   {kind:'payment'; amount:bigint; medium:Medium; split:Split; advance:bigint} |
   {kind:'apply'; amount:bigint; split:Split} |
@@ -27,7 +27,8 @@ function checked(c:Command):Command {
   if(typeof id!=='string'||!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/.test(id)) throw new RangeError('ID');
   calendarDay(date);
   switch(kind){
-    case 'disburse': case 'refund': return Object.freeze({id,date,kind,amount:positive(c.amount),medium:medium(c.medium)});
+    case 'disburse': case 'refund': return Object.freeze({id,date,kind,amount:positive(c.amount),medium:medium(c.medium!)});
+    case 'convert-in': return Object.freeze({id,date,kind,amount:positive(c.amount)});
     case 'accrue': return Object.freeze({id,date,kind,amount:positive(c.amount)});
     case 'payment': return Object.freeze({id,date,kind,amount:positive(c.amount),medium:medium(c.medium),split:normalizeSplit(c.split),advance:nonnegative(c.advance)});
     case 'apply': return Object.freeze({id,date,kind,amount:positive(c.amount),split:normalizeSplit(c.split)});
@@ -79,11 +80,12 @@ export class CollectionLedger {
       post('interest',0n,total);post('principal',0n,s.principal);return money(total+s.principal);
     };
     switch(c.kind){
-      case 'disburse':post('principal',c.amount,0n);post(fund(c.medium),0n,c.amount);break;
+      case 'disburse':post('principal',c.amount,0n);post(fund(c.medium!),0n,c.amount);break;
+      case 'convert-in':post('principal',c.amount,0n);post('conversion',0n,c.amount);break;
       case 'accrue':if(next.has(ym))throw new Error('ACCRUAL_EXISTS');next.set(ym,c.amount);post('interest',c.amount,0n);post('income',0n,c.amount);break;
       case 'payment':if(money(allocate(c.split)+c.advance)!==c.amount)throw new Error('ALLOCATION_MISMATCH');post(fund(c.medium),c.amount,0n);post('wallet',0n,c.advance);break;
       case 'apply':if(c.amount>this.wallet)throw new Error('WALLET_EXCESS');if(allocate(c.split)!==c.amount)throw new Error('ALLOCATION_MISMATCH');post('wallet',c.amount,0n);break;
-      case 'refund':if(c.amount>this.wallet)throw new Error('WALLET_EXCESS');post('wallet',c.amount,0n);post(fund(c.medium),0n,c.amount);break;
+      case 'refund':if(c.amount>this.wallet)throw new Error('WALLET_EXCESS');post('wallet',c.amount,0n);post(fund(c.medium!),0n,c.amount);break;
       case 'compound':{
         if(!this.#enabled)throw new Error('COMPOUND_DISABLED');if(this.#compounds.has(ym))throw new Error('COMPOUND_EXISTS');
         let total=0n;for(const [m,d] of next)if(m<ym){total=money(total+d);next.set(m,0n);}

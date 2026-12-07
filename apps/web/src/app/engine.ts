@@ -80,6 +80,15 @@ export interface AppPreferences {
   upiId: string;
 }
 
+export interface LoanHistoryEntry {
+  id: string;
+  date: string;
+  kind: string;
+  label: string;
+  amountPaise: bigint;
+  principalDelta: bigint;
+}
+
 export interface LoanSummary {
   id: string;
   startDate: string;
@@ -87,12 +96,15 @@ export interface LoanSummary {
   actualPrincipal: bigint;
   wallet: bigint;
   due: bigint;
+  duesByMonth: readonly {month: string; due: bigint}[];
   monthPrincipal: bigint;
   monthInterest: bigint;
   monthBase: bigint;
   monthLocked: boolean;
   terms: Terms;
   assessed: boolean;
+  compoundEnabled: boolean;
+  events: readonly LoanHistoryEntry[];
   meta: CustomerProfileMeta;
 }
 
@@ -114,6 +126,7 @@ export interface PortfolioView {
   loans: LoanSummary[];
   udhaari: UdhaariSummary[];
   entries: readonly Entry[];
+  reversibleManualIds: readonly string[];
   lockedThrough: string | null;
   cashBalance: bigint;
   bankBalance: bigint;
@@ -301,6 +314,25 @@ function parseWire(wire: string): Record<string, unknown> {
   }) as Record<string, unknown>;
 }
 
+export function allocateDuesFifo(
+  duesByMonth: readonly {month: string; due: bigint}[],
+  upToYm: string,
+  budgetPaise: bigint
+): {dues: {month: string; amount: bigint}[]; allocated: bigint; remaining: bigint} {
+  let rem = budgetPaise;
+  const dues: {month: string; amount: bigint}[] = [];
+  let allocated = 0n;
+  for (const item of duesByMonth) {
+    if (rem <= 0n) break;
+    if (item.month > upToYm || item.due <= 0n) continue;
+    const take = rem <= item.due ? rem : item.due;
+    dues.push({month: item.month, amount: take});
+    allocated += take;
+    rem -= take;
+  }
+  return {dues, allocated, remaining: rem};
+}
+
 export function derivePortfolio(
   log: readonly string[],
   revision: bigint,
@@ -310,24 +342,81 @@ export function derivePortfolio(
   udhaariMeta: Record<string, {name: string; mobile: string}>
 ): PortfolioView {
   const ledger = UnifiedLedger.restore(log);
-  const loanMeta = new Map<string, {startDate: string; startYm: string; assessed: Set<string>}>();
+  const loanMeta = new Map<string, {startDate: string; startYm: string; assessed: Set<string>; compoundEnabled: boolean; events: LoanHistoryEntry[]}>();
   const udMeta = new Map<string, {date: string}>();
+  const manualIds = new Set<string>();
+  const reversedIds = new Set<string>();
   let lockedThrough: string | null = null;
 
   for (const wire of log) {
     const ev = parseWire(wire);
-    const kind = ev.kind;
+    const kind = String(ev.kind);
+    const evId = String(ev.id);
+    const evDate = String(ev.date);
     if (kind === 'open-loan') {
       const id = String(ev.loan);
-      const date = String(ev.date);
-      loanMeta.set(id, {startDate: date, startYm: date.slice(0, 7), assessed: new Set()});
+      const prin = typeof ev.principal === 'bigint' ? ev.principal : 0n;
+      loanMeta.set(id, {
+        startDate: evDate,
+        startYm: evDate.slice(0, 7),
+        assessed: new Set(),
+        compoundEnabled: Boolean(ev.compoundEnabled),
+        events: [{id: evId, date: evDate, kind, label: 'खाते उघडले (Disburse)', amountPaise: prin, principalDelta: prin}]
+      });
+    } else if (kind === 'convert-udhaari') {
+      const id = String(ev.loan);
+      const uId = String(ev.udhaari);
+      const uView = ledger.udhaari(uId);
+      const amt = uView?.converted ?? 0n;
+      loanMeta.set(id, {
+        startDate: evDate,
+        startYm: evDate.slice(0, 7),
+        assessed: new Set(),
+        compoundEnabled: Boolean(ev.compoundEnabled),
+        events: [{id: evId, date: evDate, kind, label: 'उधारीतून वर्ग (Converted)', amountPaise: amt, principalDelta: amt}]
+      });
     } else if (kind === 'assess') {
       const id = String(ev.loan);
-      const ym = String(ev.date).slice(0, 7);
-      loanMeta.get(id)?.assessed.add(ym);
+      const ym = evDate.slice(0, 7);
+      const info = loanMeta.get(id);
+      if (info) {
+        info.assessed.add(ym);
+        const mv = ledger.loan(id, ym);
+        info.events.push({id: evId, date: evDate, kind, label: `${ym} व्याज आकारले`, amountPaise: mv.month.interest, principalDelta: 0n});
+      }
+    } else if (kind === 'terms') {
+      const id = String(ev.loan);
+      loanMeta.get(id)?.events.push({id: evId, date: evDate, kind, label: `${String(ev.effectiveMonth)} दर बदल`, amountPaise: 0n, principalDelta: 0n});
+    } else if (kind === 'collect') {
+      const id = String(ev.loan);
+      const cmd = ev.command as {kind: string; amount?: bigint; medium?: string; split?: {principal: bigint}};
+      const info = loanMeta.get(id);
+      if (info) {
+        if (cmd.kind === 'disburse') {
+          const amt = cmd.amount ?? 0n;
+          info.events.push({id: evId, date: evDate, kind, label: `अतिरिक्त मुद्दल (${cmd.medium ?? 'cash'})`, amountPaise: amt, principalDelta: amt});
+        } else if (cmd.kind === 'payment') {
+          const amt = cmd.amount ?? 0n;
+          const pDelta = -(cmd.split?.principal ?? 0n);
+          info.events.push({id: evId, date: evDate, kind, label: `वसुली जमा (${cmd.medium ?? 'cash'})`, amountPaise: amt, principalDelta: pDelta});
+        } else if (cmd.kind === 'apply') {
+          const amt = cmd.amount ?? 0n;
+          const pDelta = -(cmd.split?.principal ?? 0n);
+          info.events.push({id: evId, date: evDate, kind, label: 'वॉलेटमधून जमा (Apply)', amountPaise: amt, principalDelta: pDelta});
+        } else if (cmd.kind === 'refund') {
+          const amt = cmd.amount ?? 0n;
+          info.events.push({id: evId, date: evDate, kind, label: `वॉलेट परत (${cmd.medium ?? 'cash'})`, amountPaise: amt, principalDelta: 0n});
+        } else if (cmd.kind === 'compound') {
+          info.events.push({id: evId, date: evDate, kind, label: 'चक्रवाढ मुद्दल (Compound)', amountPaise: 0n, principalDelta: 1n});
+        }
+      }
     } else if (kind === 'udhaari') {
       const cmd = ev.command as {kind: string; account: string; date: string};
       if (cmd.kind === 'open') udMeta.set(cmd.account, {date: cmd.date});
+    } else if (kind === 'manual') {
+      manualIds.add(evId);
+    } else if (kind === 'reverse-manual') {
+      reversedIds.add(String(ev.target));
     } else if (kind === 'lock') {
       lockedThrough = String(ev.through);
     }
@@ -337,6 +426,7 @@ export function derivePortfolio(
   let totalPrincipal = 0n, totalDue = 0n, totalWallet = 0n;
   for (const [id, info] of loanMeta) {
     const view = ledger.loan(id, activeYm);
+    const duesByMonth = ledger.loanDues(id);
     const meta = customerMeta[id] ?? {
       id, name: id, mobile: '', guarantor: '', jobType: 'other', department: '', note: '', closed: false, promises: []
     };
@@ -347,12 +437,15 @@ export function derivePortfolio(
       actualPrincipal: view.actualPrincipal,
       wallet: view.wallet,
       due: view.due,
+      duesByMonth,
       monthPrincipal: view.month.principal,
       monthInterest: view.month.interest,
       monthBase: view.month.base,
       monthLocked: view.month.locked,
       terms: view.month.terms,
       assessed: info.assessed.has(activeYm),
+      compoundEnabled: info.compoundEnabled,
+      events: info.events,
       meta
     });
     if (!meta.closed) {
@@ -385,12 +478,15 @@ export function derivePortfolio(
   const rpt = ledger.report('1900-01-01', '2199-12-31');
   const bal = (accountId: string): bigint => rpt.rows.find(r => r.id === accountId)?.closing ?? 0n;
 
+  const reversibleManualIds = [...manualIds].filter(id => !reversedIds.has(id));
+
   return {
     revision,
     anchor,
     loans,
     udhaari,
     entries: ledger.entries(),
+    reversibleManualIds,
     lockedThrough,
     cashBalance: bal('cash'),
     bankBalance: bal('bank'),

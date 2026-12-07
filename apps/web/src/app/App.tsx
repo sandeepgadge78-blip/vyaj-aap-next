@@ -36,6 +36,7 @@ import {LockScreen} from './components/LockScreen';
 import {CustomerDetailScreen, CustomersListScreen} from './components/CustomerWorkspace';
 import {CashbookScreen, QuickCollectionScreen, UdhaariScreen} from './components/UdhaariCashbook';
 import {BackupSettingsScreen, ToolsScreen} from './components/ToolsBackupSettings';
+import {buildMasterMonthlyA4Html, exportMonthlyCsv, printHtmlA4} from './reports';
 
 const NAV_MARKER = 'vyaj-infinity-x-nav-v1';
 
@@ -396,6 +397,8 @@ export function App() {
                 <button type="button" onClick={() => dispatchNav({type: 'root', id: 'cashbook'})}>कॅशबुक</button>
               )}
               <button type="button" onClick={() => dispatchNav({type: 'root', id: 'reports'})}>कॅल्क्युलेटर</button>
+              <button type="button" data-testid="dash-master-pdf" onClick={() => printHtmlA4(buildMasterMonthlyA4Html(portfolio, prefs, activeYm))}>मास्टर PDF</button>
+              <button type="button" data-testid="dash-export-csv" onClick={() => exportMonthlyCsv(portfolio, activeYm)}>Excel / CSV</button>
               <button type="button" onClick={() => dispatchNav({type: 'root', id: 'more'})}>बॅकअप व सेटिंग्ज</button>
             </div>
           </div>
@@ -431,6 +434,7 @@ export function App() {
         return (
           <CustomerDetailScreen
             loan={currentLoan}
+            prefs={prefs}
             activeYm={activeYm}
             tab={nav.screen.tab}
             hideAmounts={prefs.hideAmounts}
@@ -457,6 +461,8 @@ export function App() {
           hideAmounts={prefs.hideAmounts}
           onCommit={handleCommit}
           onSaveUdhaariMeta={updateUdhaariMeta}
+          onSaveConvertedLoanMeta={updateCustomerMeta}
+          onOpenLoan={id => dispatchNav({type: 'customer', id})}
         />
       )}
 
