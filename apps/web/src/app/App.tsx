@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {lazy, Suspense, useCallback, useEffect, useRef, useState} from 'react';
 import {
   afterVerifiedUnlock,
   bars,
@@ -43,13 +43,20 @@ import {LockScreen} from './components/LockScreen';
 import {CustomerDetailScreen, CustomersListScreen} from './components/CustomerWorkspace';
 import {CashbookScreen, QuickCollectionScreen, UdhaariScreen} from './components/UdhaariCashbook';
 import {BackupSettingsScreen, ToolsScreen} from './components/ToolsBackupSettings';
-import {AnalyticsRiskSearchScreen, computeBusinessHealth} from './components/AnalyticsRiskSearch';
-import {DaySummaryScreen, MonthActivityScreen} from './components/DayAndMonthScreens';
-import {RecoveryQueueScreen, SmartToolsScreen} from './components/SmartToolsAndRecovery';
-import {RecycleAndAuditScreen, SystemGuardianScreen} from './components/SystemGuardianAndRecycle';
-import {CalendarAndFyScreen, GuarantorExplorerScreen, SimulationSandboxScreen} from './components/BusinessEnhancements';
-import {CloudSyncAndDrivePanel} from './components/CloudSyncAndDrivePanel';
+import {computeBusinessHealth} from './riskMath';
 import {buildDetailedMasterA4Html, buildMasterMonthlyA4Html, exportMonthlyCsv, printHtmlA4} from './reports';
+
+const AnalyticsRiskSearchScreen = lazy(() => import('./components/AnalyticsRiskSearch').then(m => ({default: m.AnalyticsRiskSearchScreen})));
+const DaySummaryScreen = lazy(() => import('./components/DayAndMonthScreens').then(m => ({default: m.DaySummaryScreen})));
+const MonthActivityScreen = lazy(() => import('./components/DayAndMonthScreens').then(m => ({default: m.MonthActivityScreen})));
+const RecoveryQueueScreen = lazy(() => import('./components/SmartToolsAndRecovery').then(m => ({default: m.RecoveryQueueScreen})));
+const SmartToolsScreen = lazy(() => import('./components/SmartToolsAndRecovery').then(m => ({default: m.SmartToolsScreen})));
+const SystemGuardianScreen = lazy(() => import('./components/SystemGuardianAndRecycle').then(m => ({default: m.SystemGuardianScreen})));
+const RecycleAndAuditScreen = lazy(() => import('./components/SystemGuardianAndRecycle').then(m => ({default: m.RecycleAndAuditScreen})));
+const CalendarAndFyScreen = lazy(() => import('./components/BusinessEnhancements').then(m => ({default: m.CalendarAndFyScreen})));
+const GuarantorExplorerScreen = lazy(() => import('./components/BusinessEnhancements').then(m => ({default: m.GuarantorExplorerScreen})));
+const SimulationSandboxScreen = lazy(() => import('./components/BusinessEnhancements').then(m => ({default: m.SimulationSandboxScreen})));
+const CloudSyncAndDrivePanel = lazy(() => import('./components/CloudSyncAndDrivePanel').then(m => ({default: m.CloudSyncAndDrivePanel})));
 
 const NAV_MARKER = 'vyaj-infinity-x-nav-v1';
 
@@ -652,6 +659,7 @@ export function App() {
         }
         return (
           <CustomerDetailScreen
+            key={currentLoan.id}
             loan={currentLoan}
             prefs={prefs}
             activeYm={activeYm}
@@ -696,22 +704,26 @@ export function App() {
       )}
 
       {portfolio && nav.screen.kind === 'root' && nav.screen.id === 'day' && (
-        <DaySummaryScreen
-          portfolio={portfolio}
-          prefs={prefs}
-          hideAmounts={prefs.hideAmounts}
-          onOpenCustomer={id => dispatchNav({type: 'customer', id})}
-        />
+        <Suspense fallback={<div className="card">लोड होत आहे...</div>}>
+          <DaySummaryScreen
+            portfolio={portfolio}
+            prefs={prefs}
+            hideAmounts={prefs.hideAmounts}
+            onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+          />
+        </Suspense>
       )}
 
       {portfolio && nav.screen.kind === 'root' && nav.screen.id === 'months' && (
-        <MonthActivityScreen
-          portfolio={portfolio}
-          activeYm={activeYm}
-          prefs={prefs}
-          hideAmounts={prefs.hideAmounts}
-          onOpenCustomer={id => dispatchNav({type: 'customer', id})}
-        />
+        <Suspense fallback={<div className="card">लोड होत आहे...</div>}>
+          <MonthActivityScreen
+            portfolio={portfolio}
+            activeYm={activeYm}
+            prefs={prefs}
+            hideAmounts={prefs.hideAmounts}
+            onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+          />
+        </Suspense>
       )}
 
       {portfolio && nav.screen.kind === 'root' && nav.screen.id === 'reports' && (
@@ -729,48 +741,50 @@ export function App() {
             )}
           </div>
           {reportsSubTab === 'calc' && <ToolsScreen hideAmounts={prefs.hideAmounts} />}
-          {reportsSubTab === 'analytics' && (
-            <AnalyticsRiskSearchScreen
-              portfolio={portfolio}
-              activeYm={activeYm}
-              hideAmounts={prefs.hideAmounts}
-              onOpenCustomer={id => dispatchNav({type: 'customer', id})}
-              onNavigateRoot={r => dispatchNav({type: 'root', id: r})}
-            />
-          )}
-          {reportsSubTab === 'recovery' && (
-            <RecoveryQueueScreen
-              portfolio={portfolio}
-              prefs={prefs}
-              activeYm={activeYm}
-              hideAmounts={prefs.hideAmounts}
-              onOpenCustomer={id => dispatchNav({type: 'customer', id})}
-            />
-          )}
-          {reportsSubTab === 'calendar' && (
-            <CalendarAndFyScreen
-              portfolio={portfolio}
-              prefs={prefs}
-              activeYm={activeYm}
-              hideAmounts={prefs.hideAmounts}
-              onOpenCustomer={id => dispatchNav({type: 'customer', id})}
-            />
-          )}
-          {reportsSubTab === 'guarantor' && (
-            <GuarantorExplorerScreen
-              portfolio={portfolio}
-              hideAmounts={prefs.hideAmounts}
-              onOpenCustomer={id => dispatchNav({type: 'customer', id})}
-            />
-          )}
-          {reportsSubTab === 'sim' && (
-            <SimulationSandboxScreen
-              rawLog={rawLog}
-              portfolio={portfolio}
-              activeYm={activeYm}
-              hideAmounts={prefs.hideAmounts}
-            />
-          )}
+          <Suspense fallback={<div className="card">लोड होत आहे...</div>}>
+            {reportsSubTab === 'analytics' && (
+              <AnalyticsRiskSearchScreen
+                portfolio={portfolio}
+                activeYm={activeYm}
+                hideAmounts={prefs.hideAmounts}
+                onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+                onNavigateRoot={r => dispatchNav({type: 'root', id: r})}
+              />
+            )}
+            {reportsSubTab === 'recovery' && (
+              <RecoveryQueueScreen
+                portfolio={portfolio}
+                prefs={prefs}
+                activeYm={activeYm}
+                hideAmounts={prefs.hideAmounts}
+                onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+              />
+            )}
+            {reportsSubTab === 'calendar' && (
+              <CalendarAndFyScreen
+                portfolio={portfolio}
+                prefs={prefs}
+                activeYm={activeYm}
+                hideAmounts={prefs.hideAmounts}
+                onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+              />
+            )}
+            {reportsSubTab === 'guarantor' && (
+              <GuarantorExplorerScreen
+                portfolio={portfolio}
+                hideAmounts={prefs.hideAmounts}
+                onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+              />
+            )}
+            {reportsSubTab === 'sim' && (
+              <SimulationSandboxScreen
+                rawLog={rawLog}
+                portfolio={portfolio}
+                activeYm={activeYm}
+                hideAmounts={prefs.hideAmounts}
+              />
+            )}
+          </Suspense>
         </div>
       )}
 
@@ -799,45 +813,47 @@ export function App() {
               onReloadLedger={() => loadLedger(runtime)}
             />
           )}
-          {moreSubTab === 'sync' && (
-            <CloudSyncAndDrivePanel
-              runtime={runtime}
-              rawLog={rawLog}
-              portfolio={portfolio}
-              prefs={prefs}
-              onUpdatePrefs={setPrefs}
-              onRequestCriticalPin={requestCriticalPin}
-            />
-          )}
-          {moreSubTab === 'smart' && (
-            <SmartToolsScreen
-              portfolio={portfolio}
-              activeYm={activeYm}
-              hideAmounts={prefs.hideAmounts}
-              onCommit={handleCommit}
-              onOpenCustomer={id => dispatchNav({type: 'customer', id})}
-            />
-          )}
-          {moreSubTab === 'guardian' && (
-            <SystemGuardianScreen
-              rawLog={rawLog}
-              portfolio={portfolio}
-              prefs={prefs}
-              activeYm={activeYm}
-              hideAmounts={prefs.hideAmounts}
-            />
-          )}
-          {moreSubTab === 'recycle' && (
-            <RecycleAndAuditScreen
-              portfolio={portfolio}
-              customerMeta={customerMeta}
-              udhaariMeta={udhaariMeta}
-              hideAmounts={prefs.hideAmounts}
-              onSaveCustomerMetaMap={replaceCustomerMetaMap}
-              onSaveUdhaariMetaMap={replaceUdhaariMetaMap}
-              onRequestCriticalPin={requestCriticalPin}
-            />
-          )}
+          <Suspense fallback={<div className="card">लोड होत आहे...</div>}>
+            {moreSubTab === 'sync' && (
+              <CloudSyncAndDrivePanel
+                runtime={runtime}
+                rawLog={rawLog}
+                portfolio={portfolio}
+                prefs={prefs}
+                onUpdatePrefs={setPrefs}
+                onRequestCriticalPin={requestCriticalPin}
+              />
+            )}
+            {moreSubTab === 'smart' && (
+              <SmartToolsScreen
+                portfolio={portfolio}
+                activeYm={activeYm}
+                hideAmounts={prefs.hideAmounts}
+                onCommit={handleCommit}
+                onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+              />
+            )}
+            {moreSubTab === 'guardian' && (
+              <SystemGuardianScreen
+                rawLog={rawLog}
+                portfolio={portfolio}
+                prefs={prefs}
+                activeYm={activeYm}
+                hideAmounts={prefs.hideAmounts}
+              />
+            )}
+            {moreSubTab === 'recycle' && (
+              <RecycleAndAuditScreen
+                portfolio={portfolio}
+                customerMeta={customerMeta}
+                udhaariMeta={udhaariMeta}
+                hideAmounts={prefs.hideAmounts}
+                onSaveCustomerMetaMap={replaceCustomerMetaMap}
+                onSaveUdhaariMetaMap={replaceUdhaariMetaMap}
+                onRequestCriticalPin={requestCriticalPin}
+              />
+            )}
+          </Suspense>
         </div>
       )}
 

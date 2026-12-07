@@ -103,10 +103,30 @@ test('React app: 6-digit PIN setup, loan, offline QR, CSV, udhaari conversion, f
   await page.getByTestId('customer-detail').waitFor({state:'visible'});
   assert.match(await page.getByTestId('customer-detail').textContent(),/₹3,000\.00/);
 
-  // ७. रूपांतरित कर्ज Foreclosure ने बंद करा.
+  // ७. Document Vault अपलोड/डिलीट + Foreclosure Mode निवड व बंद करा.
   await page.getByTestId('ctab-tools').click();
+  await page.getByTestId('doc-title-input').fill('आधार कार्ड');
+  await page.getByTestId('doc-file-input').setInputFiles({
+    name:'id-proof.png',
+    mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+  });
+  await page.locator('[data-testid^="doc-item-"]').first().waitFor({state:'visible'});
+  await page.locator('[data-testid^="doc-del-"]').first().click();
+  await page.locator('[data-testid^="doc-item-"]').waitFor({state:'detached'});
+
+  await page.getByTestId('fc-mode-select').selectOption('full');
+  await page.getByTestId('btn-fc-wa-quote').waitFor({state:'visible'});
   await page.getByTestId('btn-foreclose-commit').click();
   await page.getByText('खाते पुन्हा सुरू करा').waitFor({state:'visible'});
+
+  // ७अ. कॅशबुक नोंद (Cash/Capital) व Reverse Manual.
+  await page.getByTestId('bottom-cashbook').click();
+  await page.getByTestId('cashbook-screen').waitFor({state:'visible'});
+  await page.getByTestId('cashbook-screen').locator('input:not([type="date"])').first().fill('5000');
+  await page.getByTestId('cashbook-screen').getByRole('button',{name:'नोंद करा'}).click();
+  await page.getByRole('button',{name:'रद्द (Reverse)'}).first().waitFor({state:'visible'});
+  await page.getByRole('button',{name:'रद्द (Reverse)'}).first().click();
 
   // ७ब. Day Summary, Month Activity, Analytics / Risk / Universal Search व WA Recovery Queue.
   await page.getByTestId('bottom-home').click();

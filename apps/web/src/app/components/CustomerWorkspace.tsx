@@ -5,7 +5,7 @@ import {settlementQuote} from '@vyaj/finance/settlement.js';
 import {allocateDuesFifo, type AppPreferences, type CustomerDocument, type CustomerProfileMeta, type LoanSummary} from '../engine.js';
 import {formatInr, matchesMarathiSearch, parseRateStrict, parseRupeesStrict, safeId, shiftIsoDate, todayIst, validCalendarDate} from '../money.js';
 import {buildPassbookA4Html, buildReceiptQr, buildVachanChitthiA4Html, printHtmlA4} from '../reports.js';
-import {computeCustomerRisk} from './AnalyticsRiskSearch';
+import {computeCustomerRisk} from '../riskMath';
 
 interface CustomersListProps {
   loans: LoanSummary[];
@@ -39,6 +39,8 @@ export function CustomersListScreen({
   const [guarantor, setGuarantor] = useState('');
   const [jobType, setJobType] = useState<'govt' | 'private' | 'business' | 'other'>('other');
   const [principal, setPrincipal] = useState('');
+  const [useFixedMonthly, setUseFixedMonthly] = useState(false);
+  const [fixedMonthlyStr, setFixedMonthlyStr] = useState('');
   const [rate, setRate] = useState(defaultRate);
   const [period, setPeriod] = useState<'monthly' | 'daily' | 'yearly'>('monthly');
   const [method, setMethod] = useState<'reducing' | 'flat'>('reducing');
@@ -68,7 +70,9 @@ export function CustomersListScreen({
       if (!cleanName) throw new Error('ग्राहकाचे नाव आवश्यक आहे.');
       const prinP = parseRupeesStrict(principal);
       if (prinP <= 0n) throw new Error('मुद्दल ₹0 पेक्षा जास्त असावे.');
-      const rateScaled = parseRateStrict(rate);
+      const fixedP = useFixedMonthly ? parseRupeesStrict(fixedMonthlyStr) : null;
+      if (fixedP !== null && fixedP <= 0n) throw new Error('ठराविक मासिक व्याज ₹0 पेक्षा जास्त असावे.');
+      const rateScaled = useFixedMonthly ? 0n : parseRateStrict(rate);
       const validDate = validCalendarDate(date);
       const loanId = safeId('loan');
       const txId = safeId('open');
@@ -80,10 +84,10 @@ export function CustomersListScreen({
         principal: prinP,
         terms: {
           rate: rateScaled,
-          period,
-          method,
-          flatBase: method === 'flat' ? prinP : null,
-          fixedMonthly: null
+          period: useFixedMonthly ? 'monthly' : period,
+          method: useFixedMonthly ? 'reducing' : method,
+          flatBase: !useFixedMonthly && method === 'flat' ? prinP : null,
+          fixedMonthly: fixedP
         },
         medium,
         compoundEnabled
@@ -181,10 +185,17 @@ export function CustomersListScreen({
               <label htmlFor="nl-prin">मुद्दल (₹) *</label>
               <input id="nl-prin" data-testid="nl-prin" value={principal} onChange={e => setPrincipal(e.target.value)} placeholder="50000" required />
             </div>
-            <div className="field">
-              <label htmlFor="nl-rate">व्याजदर (%) *</label>
-              <input id="nl-rate" data-testid="nl-rate" value={rate} onChange={e => setRate(e.target.value)} required />
-            </div>
+            {!useFixedMonthly ? (
+              <div className="field">
+                <label htmlFor="nl-rate">व्याजदर (%) *</label>
+                <input id="nl-rate" data-testid="nl-rate" value={rate} onChange={e => setRate(e.target.value)} required />
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor="nl-fixed">ठराविक मासिक व्याज (₹) *</label>
+                <input id="nl-fixed" data-testid="nl-fixed" value={fixedMonthlyStr} onChange={e => setFixedMonthlyStr(e.target.value)} placeholder="1500" required />
+              </div>
+            )}
             <div className="field">
               <label htmlFor="nl-per">व्याज कालावधी</label>
               <select id="nl-per" value={period} onChange={e => setPeriod(e.target.value as 'monthly' | 'daily' | 'yearly')}>
@@ -213,10 +224,24 @@ export function CustomersListScreen({
               <input id="nl-date" type="date" value={date} onChange={e => setDate(e.target.value)} required />
             </div>
           </div>
-          <label className="row" style={{cursor: 'pointer'}}>
-            <input type="checkbox" style={{width: 'auto'}} checked={compoundEnabled} onChange={e => setCompoundEnabled(e.target.checked)} />
-            <span>चक्रवाढ (Compound) पर्याय सक्षम ठेवा</span>
-          </label>
+          <div className="row">
+            <label className="row" style={{cursor: 'pointer'}}>
+              <input type="checkbox" style={{width: 'auto'}} checked={useFixedMonthly} onChange={e => setUseFixedMonthly(e.target.checked)} />
+              <span>ठराविक मासिक व्याज (Fixed ₹)</span>
+            </label>
+            <label className="row" style={{cursor: 'pointer'}}>
+              <input type="checkbox" style={{width: 'auto'}} checked={compoundEnabled} onChange={e => setCompoundEnabled(e.target.checked)} />
+              <span>चक्रवाढ (Compound) पर्याय सक्षम ठेवा</span>
+            </label>
+          </div>
+          {mobile.trim().length >= 8 && (() => {
+            const dup = loans.find(l => l.meta.mobile.trim() === mobile.trim());
+            return dup ? (
+              <div className="info-box" data-testid="dup-mobile-notice">
+                सूचना: हा मोबाईल क्रमांक "{dup.meta.name}" कडे आधीच आहे (स्वतंत्र खाते तयार होईल — Auto-merge नाही).
+              </div>
+            ) : null;
+          })()}
           <button type="submit" className="primary" data-testid="nl-submit" disabled={busy}>
             {busy ? 'जतन होत आहे...' : 'खाते उघडा (BigInt Commit)'}
           </button>
@@ -306,6 +331,7 @@ export function CustomerDetailScreen({
   const [promNote, setPromNote] = useState('');
 
   const [settleDate, setSettleDate] = useState(todayIst());
+  const [settleMode, setSettleMode] = useState<'proRata' | 'full'>('proRata');
   const [passbookTab, setPassbookTab] = useState<'all' | 'principal' | 'interest'>('all');
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
@@ -536,27 +562,55 @@ export function CustomerDetailScreen({
     setMsg('ग्राहक माहिती जतन झाली.');
   }
 
-  function handleDocUpload(e: ChangeEvent<HTMLInputElement>) {
+  async function handleDocUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 4_500_000) {
-      setErr('फाइल 4.5MB पेक्षा कमी असावी.');
+    if (file.size > 6_000_000) {
+      setErr('फाइल 6MB पेक्षा कमी असावी.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return;
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('FILE_READ_ERR'));
+        reader.onload = () => {
+          const raw = typeof reader.result === 'string' ? reader.result : '';
+          if (!raw.startsWith('data:image/') || file.size <= 120_000) {
+            resolve(raw);
+            return;
+          }
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 900;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(raw);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', 0.72));
+          };
+          img.onerror = () => resolve(raw);
+          img.src = raw;
+        };
+        reader.readAsDataURL(file);
+      });
       const doc: CustomerDocument = {
         id: safeId('doc'),
         name: docTitle.trim() || file.name,
-        dataUrl: reader.result,
+        dataUrl,
         uploadedAt: todayIst()
       };
       onSaveMeta({...loan.meta, docs: [...(loan.meta.docs ?? []), doc]});
       setDocTitle('');
-      setMsg(`कागदपत्र "${doc.name}" जोडले.`);
-    };
-    reader.readAsDataURL(file);
+      setMsg(`कागदपत्र "${doc.name}" सुरक्षितपणे जतन झाले.`);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'फोटो अपलोड अयशस्वी');
+    }
   }
 
   function handleDeleteDoc(docId: string) {
@@ -851,18 +905,27 @@ export function CustomerDetailScreen({
 
             <div className="card stack">
               <strong>खाते बंद (Foreclosure Quote व Settlement)</strong>
-              <div className="field" style={{maxWidth: 220}}>
-                <label>सेटलमेंट दिनांक ({activeYm} मधील)</label>
-                <input type="date" value={settleDate} onChange={e => setSettleDate(e.target.value)} />
+              <div className="form-grid">
+                <div className="field">
+                  <label>सेटलमेंट दिनांक ({activeYm} मधील)</label>
+                  <input type="date" value={settleDate} onChange={e => setSettleDate(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>सेटलमेंट पद्धत</label>
+                  <select data-testid="fc-mode-select" value={settleMode} onChange={e => setSettleMode(e.target.value as 'proRata' | 'full')}>
+                    <option value="proRata">दिवसांनुसार (Pro-Rata)</option>
+                    <option value="full">पूर्ण महिना (Full Month)</option>
+                  </select>
+                </div>
               </div>
               {quote ? (
                 <div className="grid">
-                  <div className="card">
+                  <div className="card" style={{borderColor: settleMode === 'proRata' ? 'var(--accent)' : undefined}}>
                     <small>दिवसांनुसार (Pro-Rata · {quote.daysElapsed}/{quote.daysInMonth} दिवस)</small>
                     <div className="metric-val">{formatInr(quote.proRata.payable, hideAmounts)}</div>
                     <small style={{color: 'var(--muted)'}}>व्याज: {formatInr(quote.proRata.interest, hideAmounts)} · Wallet वजा: {formatInr(quote.proRata.walletApplied, hideAmounts)}</small>
                   </div>
-                  <div className="card">
+                  <div className="card" style={{borderColor: settleMode === 'full' ? 'var(--accent)' : undefined}}>
                     <small>पूर्ण महिना सेटलमेंट</small>
                     <div className="metric-val">{formatInr(quote.full.payable, hideAmounts)}</div>
                     <small style={{color: 'var(--muted)'}}>व्याज: {formatInr(quote.full.interest, hideAmounts)} · Wallet वजा: {formatInr(quote.full.walletApplied, hideAmounts)}</small>
@@ -876,6 +939,15 @@ export function CustomerDetailScreen({
                   <button type="button" className="primary" data-testid="btn-foreclose-commit" disabled={busy} onClick={handleForecloseCommit}>
                     पूर्ण सेटलमेंट जमा करून खाते बंद करा
                   </button>
+                )}
+                {quote && (
+                  <a
+                    href={`https://wa.me/${loan.meta.mobile ? '91' + loan.meta.mobile.replace(/\D/g, '').slice(-10) : ''}?text=${encodeURIComponent(`नमस्कार ${loan.meta.name}, ${settleDate} रोजी खाते बंद करण्यासाठी एकूण सेटलमेंट रक्कम ${formatInr(settleMode === 'full' ? quote.full.payable : quote.proRata.payable, false)} (${settleMode === 'full' ? 'पूर्ण महिना' : 'Pro-Rata'}) आहे. — ${prefs.bizName}`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <button type="button" data-testid="btn-fc-wa-quote">WhatsApp कोटेशन ({settleMode === 'full' ? 'पूर्ण' : 'Pro-Rata'})</button>
+                  </a>
                 )}
                 <button type="button" onClick={() => onSaveMeta({...loan.meta, closed: !loan.meta.closed})}>
                   {loan.meta.closed ? 'खाते पुन्हा सुरू करा' : 'फक्त बंद चिन्हांकित करा'}

@@ -387,7 +387,12 @@ export function loadCustomerMetaMap(owner = DEFAULT_OWNER): Record<string, Custo
 }
 
 export function saveCustomerMetaMap(map: Record<string, CustomerProfileMeta>, owner = DEFAULT_OWNER): void {
-  localStorage.setItem(STORAGE_CUSTOMERS_PREFIX + owner, JSON.stringify(map));
+  try {
+    localStorage.setItem(STORAGE_CUSTOMERS_PREFIX + owner, JSON.stringify(map));
+  } catch (err) {
+    recordAppError('saveCustomerMetaMap', err, owner);
+    throw new Error('स्टोरेज मर्यादा पूर्ण झाली — कृपया जुनी फोटो कागदपत्रे कमी करा.');
+  }
 }
 
 export function loadUdhaariMetaMap(owner = DEFAULT_OWNER): Record<string, UdhaariProfileMeta> {
@@ -400,7 +405,12 @@ export function loadUdhaariMetaMap(owner = DEFAULT_OWNER): Record<string, Udhaar
 }
 
 export function saveUdhaariMetaMap(map: Record<string, UdhaariProfileMeta>, owner = DEFAULT_OWNER): void {
-  localStorage.setItem(STORAGE_UDHAARI_META_PREFIX + owner, JSON.stringify(map));
+  try {
+    localStorage.setItem(STORAGE_UDHAARI_META_PREFIX + owner, JSON.stringify(map));
+  } catch (err) {
+    recordAppError('saveUdhaariMetaMap', err, owner);
+    throw err;
+  }
 }
 
 export function loadDashboardLayout(owner = DEFAULT_OWNER): DashSectionConfig[] {

@@ -363,8 +363,10 @@ export function BackupSettingsScreen({
         ? (await decryptLegacyBackupEnvelope(parsed, legacyPass)).payload
         : parsed;
       const plan = await planLegacyMigration(image);
+      const errPreview = plan.errors.length ? ` | Errors: ${plan.errors.slice(0, 5).join('; ')}` : '';
+      const warnPreview = plan.warnings.length ? ` | Warnings: ${plan.warnings.slice(0, 5).join('; ')}` : '';
       setMigrationReport(
-        `Dry-Run ${plan.ok ? 'PASS' : 'FAIL'} · Borrowers: ${plan.summary.borrowers} · Udhaari: ${plan.summary.udhaari} · Cashbook: ${plan.summary.cashbookEntries} · Warnings: ${plan.warnings.length} · Errors: ${plan.errors.length}`
+        `Dry-Run ${plan.ok ? 'PASS' : 'FAIL'} · Borrowers: ${plan.summary.borrowers} · Udhaari: ${plan.summary.udhaari} · Cashbook: ${plan.summary.cashbookEntries} · Warnings: ${plan.warnings.length} · Errors: ${plan.errors.length}${errPreview}${warnPreview}`
       );
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Legacy Migration Dry-Run अयशस्वी');

@@ -15,7 +15,7 @@ import {
   safeId,
   todayIst
 } from '../money.js';
-import {computeCustomerRisk} from './AnalyticsRiskSearch';
+import {computeCustomerRisk} from '../riskMath';
 
 const WA_SENT_KEY = `vyaj_next_wa_recovery_sent_v1:${DEFAULT_OWNER}`;
 const REM_CONFIG_KEY = `vyaj_next_reminder_cfg_v1:${DEFAULT_OWNER}`;
