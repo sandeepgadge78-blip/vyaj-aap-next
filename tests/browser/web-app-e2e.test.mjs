@@ -73,6 +73,9 @@ test('React app: 6-digit PIN setup, loan, offline QR, CSV, udhaari conversion, f
   await page.getByTestId('digital-receipt-modal').waitFor({state:'visible'});
   const qrSrc=await page.getByTestId('offline-upi-qr').getAttribute('src');
   assert.match(qrSrc??'',/^data:image\/svg\+xml/);
+  const pngDlPromise=page.waitForEvent('download');
+  await page.getByTestId('btn-receipt-png').click();
+  assert.match((await pngDlPromise).suggestedFilename(),/^receipt-.*\.png$/);
   await page.getByTestId('digital-receipt-modal').getByRole('button',{name:'बंद'}).click();
 
   // ५. Dashboard KPIs, Privacy Eye व Master CSV Export.

@@ -4,7 +4,7 @@ import type {FinancialEvent} from '@vyaj/finance/unified.js';
 import {settlementQuote} from '@vyaj/finance/settlement.js';
 import {allocateDuesFifo, type AppPreferences, type CustomerDocument, type CustomerProfileMeta, type LoanSummary} from '../engine.js';
 import {formatInr, matchesMarathiSearch, parseRateStrict, parseRupeesStrict, safeId, shiftIsoDate, todayIst, validCalendarDate} from '../money.js';
-import {buildPassbookA4Html, buildReceiptQr, buildVachanChitthiA4Html, printHtmlA4} from '../reports.js';
+import {buildPassbookA4Html, buildReceiptQr, buildVachanChitthiA4Html, downloadDigitalReceiptPng, printHtmlA4} from '../reports.js';
 import {computeCustomerRisk} from '../riskMath';
 
 interface CustomersListProps {
@@ -1006,6 +1006,23 @@ export function CustomerDetailScreen({
                   ) : (
                     <p style={{color: 'var(--warn)', margin: 0}}>UPI QR साठी सेटिंग्जमध्ये तुमचा UPI ID नोंदवा.</p>
                   )}
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="primary"
+                      data-testid="btn-receipt-png"
+                      onClick={() => void downloadDigitalReceiptPng(prefs, loan, qr.svgUrl)}
+                    >
+                      पावती फोटो डाउनलोड (PNG)
+                    </button>
+                    <a
+                      href={`https://wa.me/${loan.meta.mobile ? '91' + loan.meta.mobile.replace(/\D/g, '').slice(-10) : ''}?text=${encodeURIComponent(`नमस्कार ${loan.meta.name}, ${prefs.bizName} पावती: सध्याचे मुद्दल ${formatInr(loan.actualPrincipal, false)}, बाकी व्याज ${formatInr(loan.due, false)}.${prefs.upiId ? ` UPI ID: ${prefs.upiId}` : ''}`)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <button type="button">WhatsApp पावती संदेश</button>
+                    </a>
+                  </div>
                 </div>
               </div>
             )}

@@ -113,6 +113,35 @@ export function AnalyticsRiskSearchScreen({
               {' '}· पुढील ३ महिन्यांचा अपेक्षित प्रवाह: <strong>{formatInr(avgMonthlyIn * 3n, hideAmounts)}</strong>
             </div>
           </div>
+
+          <div className="grid">
+            <div className="card stack" data-testid="top-debtors-card">
+              <strong>टॉप-५ सर्वाधिक थकबाकीदार</strong>
+              {[...portfolio.loans]
+                .filter(l => !l.meta.closed && l.due > 0n)
+                .sort((a, b) => (b.due > a.due ? 1 : -1))
+                .slice(0, 5)
+                .map(l => (
+                  <div key={l.id} className="list-item">
+                    <span>{l.meta.name} — <strong>{formatInr(l.due, hideAmounts)}</strong></span>
+                    <button type="button" onClick={() => onOpenCustomer(l.id)}>उघडा</button>
+                  </div>
+                ))}
+            </div>
+            <div className="card stack" data-testid="top-principals-card">
+              <strong>टॉप-५ सर्वाधिक मुद्दल खाती</strong>
+              {[...portfolio.loans]
+                .filter(l => !l.meta.closed && l.actualPrincipal > 0n)
+                .sort((a, b) => (b.actualPrincipal > a.actualPrincipal ? 1 : -1))
+                .slice(0, 5)
+                .map(l => (
+                  <div key={l.id} className="list-item">
+                    <span>{l.meta.name} — <strong>{formatInr(l.actualPrincipal, hideAmounts)}</strong></span>
+                    <button type="button" onClick={() => onOpenCustomer(l.id)}>उघडा</button>
+                  </div>
+                ))}
+            </div>
+          </div>
         </div>
       )}
 

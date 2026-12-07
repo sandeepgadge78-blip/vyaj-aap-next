@@ -10,6 +10,7 @@
     "test:data": "node --test tests/data/*.test.mjs",
     "test:finance": "node --test tests/finance/*.test.mjs",
     "typecheck:web": "tsc -p tsconfig.web.json --noEmit",
+    "android:prepare": "node scripts/prepare-android-bundle.mjs",
     "verify:arch": "node scripts/verify-architecture.mjs",
     "verify:all": "node scripts/run-release-gate.mjs"
   },

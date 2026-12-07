@@ -322,3 +322,62 @@ export function buildDetailedMasterA4Html(portfolio: PortfolioView, prefs: AppPr
     </table>
   `;
 }
+
+export async function downloadDigitalReceiptPng(
+  prefs: AppPreferences,
+  loan: LoanSummary,
+  qrSvgDataUrl: string
+): Promise<void> {
+  const w = 720;
+  const h = qrSvgDataUrl ? 540 : 340;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#0b1220';
+  ctx.fillRect(0, 0, w, 76);
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 26px sans-serif';
+  ctx.fillText(prefs.bizName || 'VYAJ INFINITY X', 28, 42);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '15px sans-serif';
+  ctx.fillText(`डिजिटल पावती · दिनांक: ${todayIst()}`, 28, 66);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText(`ग्राहक: ${loan.meta.name}`, 28, 122);
+  ctx.font = '18px sans-serif';
+  ctx.fillText(`सध्याचे मुद्दल: ${formatInr(loan.actualPrincipal, false)}`, 28, 162);
+  ctx.fillText(`बाकी व्याज (Due): ${formatInr(loan.due, false)}`, 28, 196);
+  ctx.fillText(`अ‍ॅडव्हान्स वॉलेट: ${formatInr(loan.wallet, false)}`, 28, 230);
+  if (prefs.upiId) {
+    ctx.fillStyle = '#0369a1';
+    ctx.fillText(`UPI ID: ${prefs.upiId}`, 28, 268);
+  }
+
+  if (qrSvgDataUrl) {
+    await new Promise<void>(resolve => {
+      const img = new Image();
+      img.onload = () => {
+        ctx.drawImage(img, 260, 290, 200, 200);
+        resolve();
+      };
+      img.onerror = () => resolve();
+      img.src = qrSvgDataUrl;
+    });
+  }
+
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `receipt-${loan.meta.name.replace(/\s+/g, '_')}-${todayIst()}.png`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

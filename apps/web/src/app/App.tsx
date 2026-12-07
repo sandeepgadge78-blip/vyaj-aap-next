@@ -104,6 +104,7 @@ export function App() {
   const [moreSubTab, setMoreSubTab] = useState<'backup' | 'sync' | 'smart' | 'guardian' | 'recycle'>('backup');
   const [showCustomDashModal, setShowCustomDashModal] = useState(false);
   const [showPromiseDrawer, setShowPromiseDrawer] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<{prompt: () => Promise<{outcome: string}>} | null>(null);
 
   const [pinModal, setPinModal] = useState<{title: string; resolve: (pin: string | null) => void} | null>(null);
   const [pinModalInput, setPinModalInput] = useState('');
@@ -119,11 +120,17 @@ export function App() {
   useEffect(() => {
     const onErr = (ev: ErrorEvent) => recordAppError('window.error', ev.error ?? ev.message, DEFAULT_OWNER);
     const onRej = (ev: PromiseRejectionEvent) => recordAppError('unhandledrejection', ev.reason, DEFAULT_OWNER);
+    const onInstallPrompt = (ev: Event) => {
+      ev.preventDefault();
+      setInstallPrompt(ev as unknown as {prompt: () => Promise<{outcome: string}>});
+    };
     window.addEventListener('error', onErr);
     window.addEventListener('unhandledrejection', onRej);
+    window.addEventListener('beforeinstallprompt', onInstallPrompt);
     return () => {
       window.removeEventListener('error', onErr);
       window.removeEventListener('unhandledrejection', onRej);
+      window.removeEventListener('beforeinstallprompt', onInstallPrompt);
     };
   }, []);
 
@@ -376,6 +383,22 @@ export function App() {
           <small>VYAJ INFINITY X · BigInt Ledger Rev #{rawRev.toString()}</small>
         </div>
         <div className="row">
+          {installPrompt && (
+            <button
+              type="button"
+              className="primary"
+              data-testid="btn-install-pwa"
+              onClick={async () => {
+                try {
+                  await installPrompt.prompt();
+                } finally {
+                  setInstallPrompt(null);
+                }
+              }}
+            >
+              📱 अ‍ॅप इंस्टॉल करा
+            </button>
+          )}
           {isFlagEnabled(prefs, 'voiceAndOcr') && (
             <button
               type="button"
