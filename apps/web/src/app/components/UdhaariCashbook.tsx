@@ -1,24 +1,37 @@
 import {useState, type FormEvent} from 'react';
 import type {FinancialEvent} from '@vyaj/finance/unified.js';
-import {allocateDuesFifo, type CustomerProfileMeta, type LoanSummary, type PortfolioView, type UdhaariSummary} from '../engine.js';
+import {
+  allocateDuesFifo,
+  type AppPreferences,
+  type CustomerProfileMeta,
+  type LoanSummary,
+  type PortfolioView,
+  type UdhaariProfileMeta,
+  type UdhaariSummary
+} from '../engine.js';
 import {formatInr, parseRateStrict, parseRupeesStrict, safeId, todayIst, validCalendarDate} from '../money.js';
+import {buildReceiptQr, printHtmlA4} from '../reports.js';
 
 interface UdhaariScreenProps {
   items: UdhaariSummary[];
+  prefs: AppPreferences;
   hideAmounts: boolean;
   onCommit: (events: readonly FinancialEvent[]) => Promise<void>;
-  onSaveUdhaariMeta: (id: string, name: string, mobile: string) => void;
+  onSaveUdhaariMeta: (id: string, patch: UdhaariProfileMeta) => void;
   onSaveConvertedLoanMeta: (meta: CustomerProfileMeta) => void;
   onOpenLoan: (loanId: string) => void;
 }
 
-export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta, onSaveConvertedLoanMeta, onOpenLoan}: UdhaariScreenProps) {
-  const [tab, setTab] = useState<'pending' | 'paid'>('pending');
+export function UdhaariScreen({items, prefs, hideAmounts, onCommit, onSaveUdhaariMeta, onSaveConvertedLoanMeta, onOpenLoan}: UdhaariScreenProps) {
+  const [tab, setTab] = useState<'pending' | 'due' | 'paid'>('pending');
   const [name, setName] = useState('');
   const [mobile, setMobile] = useState('');
   const [amount, setAmount] = useState('');
+  const [promiseDate, setPromiseDate] = useState('');
   const [medium, setMedium] = useState<'cash' | 'upi' | 'bank'>('cash');
   const [date, setDate] = useState(todayIst());
+  const [dupTarget, setDupTarget] = useState<UdhaariSummary | null>(null);
+  const [passbookItem, setPassbookItem] = useState<UdhaariSummary | null>(null);
   const [actionAmt, setActionAmt] = useState<Record<string, string>>({});
   const [convertTarget, setConvertTarget] = useState<UdhaariSummary | null>(null);
   const [convRate, setConvRate] = useState('2');
@@ -27,7 +40,29 @@ export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta, 
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const visible = items.filter(u => tab === 'pending' ? u.outstanding > 0n : u.outstanding === 0n);
+  const todayIso = todayIst();
+  const visible = items.filter(u => {
+    if (tab === 'paid') return u.outstanding === 0n;
+    if (tab === 'due') return u.outstanding > 0n && Boolean(u.promiseDate && u.promiseDate <= todayIso);
+    return u.outstanding > 0n;
+  });
+
+  async function commitNewUdhaari(clean: string, amtP: bigint, validDate: string) {
+    const accId = safeId('ud');
+    const txId = safeId('udop');
+    await onCommit([{
+      id: txId,
+      date: validDate,
+      kind: 'udhaari',
+      command: {id: txId, account: accId, date: validDate, kind: 'open', amount: amtP, medium}
+    }]);
+    onSaveUdhaariMeta(accId, {
+      name: clean,
+      mobile: mobile.trim(),
+      ...(promiseDate.trim() ? {promiseDate: promiseDate.trim()} : {})
+    });
+    setName(''); setMobile(''); setAmount(''); setPromiseDate(''); setDupTarget(null);
+  }
 
   async function handleAdd(e: FormEvent) {
     e.preventDefault();
@@ -37,18 +72,35 @@ export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta, 
       if (!clean) throw new Error('व्यक्तीचे नाव आवश्यक आहे.');
       const amtP = parseRupeesStrict(amount);
       const validDate = validCalendarDate(date);
-      const accId = safeId('ud');
-      const txId = safeId('udop');
-      await onCommit([{
-        id: txId,
-        date: validDate,
-        kind: 'udhaari',
-        command: {id: txId, account: accId, date: validDate, kind: 'open', amount: amtP, medium}
-      }]);
-      onSaveUdhaariMeta(accId, clean, mobile.trim());
-      setName(''); setMobile(''); setAmount('');
+      const dup = items.find(u => u.outstanding > 0n && u.name.trim().toLowerCase() === clean.toLowerCase());
+      if (dup && !dupTarget) {
+        setDupTarget(dup);
+        setBusy(false);
+        return;
+      }
+      await commitNewUdhaari(clean, amtP, validDate);
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'उधारी नोंद अयशस्वी');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTopupExisting(existing: UdhaariSummary) {
+    setErr(null); setBusy(true);
+    try {
+      const amtP = parseRupeesStrict(amount);
+      const d = validCalendarDate(date);
+      const txId = safeId('udtp');
+      await onCommit([{
+        id: txId,
+        date: d,
+        kind: 'udhaari',
+        command: {id: txId, account: existing.id, date: d, kind: 'topup', amount: amtP, medium}
+      }]);
+      setName(''); setMobile(''); setAmount(''); setPromiseDate(''); setDupTarget(null);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Top-up अयशस्वी');
     } finally {
       setBusy(false);
     }
@@ -134,12 +186,32 @@ export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta, 
             </select>
           </div>
           <div className="field"><label>दिनांक</label><input type="date" value={date} onChange={e => setDate(e.target.value)} required /></div>
+          <div className="field"><label>वायदा दिनांक (ऐच्छिक)</label><input type="date" value={promiseDate} onChange={e => setPromiseDate(e.target.value)} /></div>
         </div>
         <button type="submit" className="primary" data-testid="ud-submit" disabled={busy}>उधारी नोंदवा</button>
       </form>
 
-      <div className="row">
+      {dupTarget && (
+        <div className="card stack" style={{borderColor: 'var(--warn)'}} data-testid="ud-dup-prompt">
+          <strong>"{dupTarget.name}" यांची {formatInr(dupTarget.outstanding, hideAmounts)} उधारी आधीच सुरू आहे!</strong>
+          <div className="row">
+            <button type="button" className="primary" onClick={() => handleTopupExisting(dupTarget)}>त्याच खात्यात Top-up करा</button>
+            <button type="button" onClick={async () => {
+              setBusy(true);
+              try {
+                await commitNewUdhaari(name.trim(), parseRupeesStrict(amount), validCalendarDate(date));
+              } finally {
+                setBusy(false);
+              }
+            }}>स्वतंत्र नवीन नोंद करा</button>
+            <button type="button" onClick={() => setDupTarget(null)}>रद्द</button>
+          </div>
+        </div>
+      )}
+
+      <div className="tabs">
         <button type="button" className={tab === 'pending' ? 'active' : ''} onClick={() => setTab('pending')}>बाकी उधारी</button>
+        <button type="button" className={tab === 'due' ? 'active' : ''} onClick={() => setTab('due')}>वायदा / देय आज</button>
         <button type="button" className={tab === 'paid' ? 'active' : ''} onClick={() => setTab('paid')}>जमा उधारी</button>
       </div>
 
@@ -148,9 +220,16 @@ export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta, 
           <div className="row" style={{justifyContent: 'space-between'}}>
             <div>
               <strong>{u.name}</strong> <span className="pill">{u.status}</span>
+              {u.promiseDate && <span className="pill">वायदा: {u.promiseDate}</span>}
               <div style={{fontSize: '0.84rem', color: 'var(--muted)'}}>
                 दिलेली: {formatInr(u.given, hideAmounts)} · परत: {formatInr(u.repaid, hideAmounts)} · बाकी: {formatInr(u.outstanding, hideAmounts)}
               </div>
+            </div>
+            <div className="row">
+              <button type="button" data-testid={`ud-passbook-${u.id}`} onClick={() => setPassbookItem(u)}>पासबुक + QR</button>
+              <button type="button" className="danger" onClick={() => onSaveUdhaariMeta(u.id, {name: u.name, mobile: u.mobile, note: u.note, promiseDate: u.promiseDate, deleted: true, deletedAt: todayIst()})}>
+                रीसायकल बिन
+              </button>
             </div>
           </div>
           {u.outstanding > 0n && (
@@ -168,6 +247,40 @@ export function UdhaariScreen({items, hideAmounts, onCommit, onSaveUdhaariMeta, 
           )}
         </div>
       ))}
+
+      {passbookItem && (() => {
+        const qr = buildReceiptQr(prefs, passbookItem.name, passbookItem.outstanding);
+        return (
+          <div className="modal-backdrop" onClick={() => setPassbookItem(null)}>
+            <div className="modal-card stack" data-testid="ud-passbook-modal" onClick={e => e.stopPropagation()}>
+              <div className="row" style={{justifyContent: 'space-between'}}>
+                <strong>उधारी पासबुक — {passbookItem.name}</strong>
+                <button type="button" onClick={() => setPassbookItem(null)}>बंद</button>
+              </div>
+              <div>मूळ: {formatInr(passbookItem.original, hideAmounts)} · एकूण दिले: {formatInr(passbookItem.given, hideAmounts)} · परत: {formatInr(passbookItem.repaid, hideAmounts)} · <strong>बाकी: {formatInr(passbookItem.outstanding, hideAmounts)}</strong></div>
+              {qr.svgUrl ? (
+                <div className="stack" style={{alignItems: 'center'}}>
+                  <img src={qr.svgUrl} alt="Offline UPI QR" style={{width: 170, height: 170, background: '#fff', padding: 8, borderRadius: 10}} />
+                </div>
+              ) : (
+                <small style={{color: 'var(--warn)'}}>QR साठी सेटिंग्जमध्ये UPI ID जोडा.</small>
+              )}
+              <div className="row">
+                <button type="button" onClick={() => printHtmlA4(`<div class="a4-sheet"><h2>उधारी पावती — ${passbookItem.name}</h2><p>दिनांक: ${passbookItem.date}</p><p>दिलेली: ${formatInr(passbookItem.given)} | परत: ${formatInr(passbookItem.repaid)} | बाकी: ${formatInr(passbookItem.outstanding)}</p></div>`)}>
+                  A4 प्रिंट
+                </button>
+                <a
+                  href={`https://wa.me/${passbookItem.mobile ? '91' + passbookItem.mobile.replace(/\D/g, '').slice(-10) : ''}?text=${encodeURIComponent(`नमस्कार ${passbookItem.name}, उधारी बाकी ${formatInr(passbookItem.outstanding, false)} आहे. — ${prefs.bizName}`)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <button type="button" className="primary">WhatsApp पाठवा</button>
+                </a>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {convertTarget && (
         <div className="modal-backdrop" onClick={() => setConvertTarget(null)}>

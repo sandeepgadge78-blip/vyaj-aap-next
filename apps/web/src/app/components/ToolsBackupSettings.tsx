@@ -6,31 +6,43 @@ import {decryptLegacyBackupEnvelope, planLegacyMigration} from '@vyaj/data/legac
 import {
   ALWAYS_ON_GUARDS,
   isFlagEnabled,
+  markLastExportNow,
   saveRestoredLedgerKey,
   type AppPreferences,
   type FeatureFlagKey,
   type OperatingMode,
   type UnlockedRuntime
 } from '../engine.js';
-import {currentYmIst, formatInr, parseRateStrict, parseRupeesStrict} from '../money.js';
+import {currentYmIst, formatInr, parseRateStrict, parseRupeesStrict, shiftIsoDate, todayIst} from '../money.js';
 
 export function ToolsScreen({hideAmounts}: {hideAmounts: boolean}) {
   const [pStr, setPStr] = useState('50000');
   const [rStr, setRStr] = useState('2');
   const [period, setPeriod] = useState<'monthly' | 'daily' | 'yearly'>('monthly');
+  const [useDates, setUseDates] = useState(false);
+  const [fromDate, setFromDate] = useState(() => shiftIsoDate(todayIst(), -30));
+  const [toDate, setToDate] = useState(() => todayIst());
   const [countStr, setCountStr] = useState('1');
+  const [quoteCopied, setQuoteCopied] = useState(false);
   const [emiPrin, setEmiPrin] = useState('100000');
   const [emiRate, setEmiRate] = useState('2');
   const [emiMonths, setEmiMonths] = useState('12');
   const [emiMethod, setEmiMethod] = useState<'reducing' | 'flat'>('reducing');
 
-  let intOut: {value: bigint} | {error: string};
+  const computedDays = Math.max(0, Math.round((Date.parse(`${toDate}T00:00:00Z`) - Date.parse(`${fromDate}T00:00:00Z`)) / 86_400_000));
+
+  let intOut: {value: bigint; detail: string} | {error: string};
   try {
     const p = parseRupeesStrict(pStr);
     const r = parseRateStrict(rStr);
-    const c = Number(countStr);
-    if (!Number.isInteger(c) || c < 0 || c > 110000) throw new RangeError('वैध संख्या टाका');
-    intOut = {value: simpleInterest(p, r, period, c)};
+    if (useDates) {
+      const effectivePeriod = period === 'monthly' ? 'yearly' : period;
+      intOut = {value: simpleInterest(p, r, effectivePeriod, computedDays), detail: `${computedDays} दिवस (${effectivePeriod})`};
+    } else {
+      const c = Number(countStr);
+      if (!Number.isInteger(c) || c < 0 || c > 110000) throw new RangeError('वैध संख्या टाका');
+      intOut = {value: simpleInterest(p, r, period, c), detail: `${c} ${period === 'monthly' ? 'महिने' : 'दिवस'}`};
+    }
   } catch (e) {
     intOut = {error: e instanceof Error ? e.message : 'अवैध माहिती'};
   }
@@ -60,11 +72,32 @@ export function ToolsScreen({hideAmounts}: {hideAmounts: boolean}) {
               <option value="yearly">वार्षिक Actual/365 (दिवस)</option>
             </select>
           </div>
-          <div className="field"><label>{period === 'monthly' ? 'महिने' : 'दिवस'}</label><input value={countStr} onChange={e => setCountStr(e.target.value)} /></div>
+          <div className="field"><label>{period === 'monthly' && !useDates ? 'महिने' : 'दिवस'}</label><input value={useDates ? String(computedDays) : countStr} disabled={useDates} onChange={e => setCountStr(e.target.value)} /></div>
         </div>
+        <label className="row" style={{cursor: 'pointer'}}>
+          <input type="checkbox" style={{width: 'auto'}} checked={useDates} onChange={e => setUseDates(e.target.checked)} />
+          <span>दोन तारखांमधील अचूक दिवस मोजा ({fromDate} ते {toDate})</span>
+        </label>
+        {useDates && (
+          <div className="form-grid">
+            <div className="field"><label>सुरुवात दिनांक</label><input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} /></div>
+            <div className="field"><label>शेवट दिनांक</label><input type="date" value={toDate} onChange={e => setToDate(e.target.value)} /></div>
+          </div>
+        )}
         {'value' in intOut ? (
-          <div className="info-box" data-testid="calc-int-result">
-            अपेक्षित व्याज: <strong>{formatInr(intOut.value, hideAmounts)}</strong>
+          <div className="info-box row" style={{justifyContent: 'space-between'}} data-testid="calc-int-result">
+            <span>अपेक्षित व्याज ({intOut.detail}): <strong>{formatInr(intOut.value, hideAmounts)}</strong></span>
+            <button
+              type="button"
+              onClick={() => {
+                const txt = `मुद्दल ₹${pStr} @ ${rStr}% (${intOut.detail}) = व्याज ${formatInr(intOut.value, false)}`;
+                void navigator.clipboard?.writeText(txt).catch(() => {});
+                setQuoteCopied(true);
+                setTimeout(() => setQuoteCopied(false), 1800);
+              }}
+            >
+              {quoteCopied ? 'कॉपी झाले ✓' : 'कोटेशन कॉपी'}
+            </button>
           </div>
         ) : (
           <div className="error-box">{intOut.error}</div>
@@ -168,6 +201,7 @@ export function BackupSettingsScreen({
       a.download = `vyaj-backup-${currentYmIst()}.vyaj`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+      markLastExportNow(runtime.owner);
       setStatusMsg(`Encrypted बॅकअप डाउनलोड झाला (${plan.summary.confirmedEvents} events). Recovery Key जपून ठेवा!`);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : 'Export अयशस्वी');
@@ -259,6 +293,21 @@ export function BackupSettingsScreen({
     ['timeMachine', 'Time Machine']
   ];
 
+  async function handleSafeCacheClean() {
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
+        setStatusMsg(`अनावश्यक कॅशे (${keys.length}) सुरक्षितपणे साफ केला (तुमचे खातेबुक सुरक्षित आहे).`);
+      } else {
+        setStatusMsg('कॅशे API उपलब्ध नाही; खातेबुक सुरक्षित आहे.');
+      }
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'कॅशे साफ करण्यात त्रुटी');
+    }
+  }
+
   return (
     <div className="stack" data-testid="settings-screen">
       {errMsg && <div className="error-box">{errMsg}</div>}
@@ -342,6 +391,15 @@ export function BackupSettingsScreen({
               <span>{label}</span>
             </label>
           ))}
+        </div>
+        <div className="row">
+          <button type="button" data-testid="btn-safe-cache-clean" onClick={handleSafeCacheClean}>Safe Cache Clean</button>
+          <span className="pill">
+            WebAuthn बायोमेट्रिक: {typeof window !== 'undefined' && 'PublicKeyCredential' in window ? 'सपोर्ट उपलब्ध ✓' : 'असमर्थित (PIN सक्रिय)'}
+          </span>
+        </div>
+        <div className="info-box" style={{fontSize: '0.82rem'}}>
+          Google Drive / Firebase Demo Sync: OAuth व Spark Demo Rules सत्यापित; थेट सिंक मालकाच्या स्वतंत्र मंजुरीनंतर कार्यान्वित होईल.
         </div>
         <div style={{fontSize: '0.82rem', color: 'var(--muted)'}}>
           कायमस्वरूपी सुरक्षा नियम (बंद करता येत नाहीत): {ALWAYS_ON_GUARDS.join(', ')}

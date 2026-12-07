@@ -1,10 +1,11 @@
-import {useMemo, useState, type FormEvent} from 'react';
+import {useMemo, useState, type ChangeEvent, type FormEvent} from 'react';
 import type {CustomerTab} from '../../navigation/core.js';
 import type {FinancialEvent} from '@vyaj/finance/unified.js';
 import {settlementQuote} from '@vyaj/finance/settlement.js';
-import {allocateDuesFifo, type AppPreferences, type CustomerProfileMeta, type LoanSummary} from '../engine.js';
-import {formatInr, matchesMarathiSearch, parseRateStrict, parseRupeesStrict, safeId, todayIst, validCalendarDate} from '../money.js';
+import {allocateDuesFifo, type AppPreferences, type CustomerDocument, type CustomerProfileMeta, type LoanSummary} from '../engine.js';
+import {formatInr, matchesMarathiSearch, parseRateStrict, parseRupeesStrict, safeId, shiftIsoDate, todayIst, validCalendarDate} from '../money.js';
 import {buildPassbookA4Html, buildReceiptQr, buildVachanChitthiA4Html, printHtmlA4} from '../reports.js';
+import {computeCustomerRisk} from './AnalyticsRiskSearch';
 
 interface CustomersListProps {
   loans: LoanSummary[];
@@ -285,10 +286,16 @@ export function CustomerDetailScreen({
   const [settleDate, setSettleDate] = useState(todayIst());
   const [passbookTab, setPassbookTab] = useState<'all' | 'principal' | 'interest'>('all');
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [editProfile, setEditProfile] = useState(false);
+  const [nameInput, setNameInput] = useState(loan.meta.name);
+  const [deptInput, setDeptInput] = useState(loan.meta.department);
+  const [docTitle, setDocTitle] = useState('');
+  const [previewDoc, setPreviewDoc] = useState<CustomerDocument | null>(null);
   const [walletActionAmt, setWalletActionAmt] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const risk = computeCustomerRisk(loan, activeYm);
 
   const quote = useMemo(() => {
     try {
@@ -495,8 +502,49 @@ export function CustomerDetailScreen({
   }
 
   function handleSaveContacts() {
-    onSaveMeta({...loan.meta, mobile: mobInput.trim(), guarantor: guarInput.trim(), note: noteInput});
+    onSaveMeta({
+      ...loan.meta,
+      name: nameInput.trim() || loan.meta.name,
+      mobile: mobInput.trim(),
+      guarantor: guarInput.trim(),
+      department: deptInput.trim(),
+      note: noteInput
+    });
+    setEditProfile(false);
     setMsg('ग्राहक माहिती जतन झाली.');
+  }
+
+  function handleDocUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 4_500_000) {
+      setErr('फाइल 4.5MB पेक्षा कमी असावी.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+      const doc: CustomerDocument = {
+        id: safeId('doc'),
+        name: docTitle.trim() || file.name,
+        dataUrl: reader.result,
+        uploadedAt: todayIst()
+      };
+      onSaveMeta({...loan.meta, docs: [...(loan.meta.docs ?? []), doc]});
+      setDocTitle('');
+      setMsg(`कागदपत्र "${doc.name}" जोडले.`);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function handleDeleteDoc(docId: string) {
+    onSaveMeta({...loan.meta, docs: (loan.meta.docs ?? []).filter(d => d.id !== docId)});
+    setMsg('कागदपत्र हटवले.');
+  }
+
+  function handleSoftDelete() {
+    onSaveMeta({...loan.meta, deleted: true, deletedAt: todayIst()});
+    onBack();
   }
 
   function handleAddPromise(e: FormEvent) {
@@ -517,12 +565,30 @@ export function CustomerDetailScreen({
     <div className="stack" data-testid="customer-detail">
       <div className="card stack">
         <div className="row" style={{justifyContent: 'space-between'}}>
-          <div>
-            <strong>{loan.meta.name}</strong> <span className="pill">{loan.startDate}</span>
+          <div className="row">
+            <strong>{loan.meta.name}</strong>
+            <span className="pill">{loan.startDate}</span>
+            <span className="badge" style={{borderColor: risk.color, color: risk.color}}>{risk.label} ({risk.score})</span>
+            {loan.meta.guarantor && <span className="pill">जामीन: {loan.meta.guarantor}</span>}
             {loan.meta.closed && <span className="pill danger">बंद खाते</span>}
           </div>
-          <button type="button" onClick={onBack}>← यादीकडे</button>
+          <div className="row">
+            <button type="button" onClick={() => setEditProfile(v => !v)}>{editProfile ? 'बंद' : 'संपादित'}</button>
+            <button type="button" className="danger" data-testid="btn-soft-delete-loan" onClick={handleSoftDelete}>रीसायकल बिन</button>
+            <button type="button" onClick={onBack}>← यादीकडे</button>
+          </div>
         </div>
+        {editProfile && (
+          <div className="form-grid">
+            <div className="field"><label>ग्राहकाचे नाव</label><input value={nameInput} onChange={e => setNameInput(e.target.value)} /></div>
+            <div className="field"><label>मोबाईल</label><input value={mobInput} onChange={e => setMobInput(e.target.value)} /></div>
+            <div className="field"><label>जामीनदार</label><input value={guarInput} onChange={e => setGuarInput(e.target.value)} /></div>
+            <div className="field"><label>विभाग</label><input value={deptInput} onChange={e => setDeptInput(e.target.value)} /></div>
+            <div className="row" style={{alignItems: 'end'}}>
+              <button type="button" className="primary" onClick={handleSaveContacts}>प्रोफाइल जतन करा</button>
+            </div>
+          </div>
+        )}
 
         <div className="grid">
           <div><small style={{color: 'var(--muted)'}}>सध्याचे मुद्दल</small><div className="metric-val">{formatInr(loan.actualPrincipal, hideAmounts)}</div></div>
@@ -674,7 +740,14 @@ export function CustomerDetailScreen({
           </div>
 
           <form className="card stack" onSubmit={handleAddPromise}>
-            <strong>नवीन वायदा जोडा</strong>
+            <div className="row" style={{justifyContent: 'space-between'}}>
+              <strong>नवीन वायदा जोडा</strong>
+              <div className="row">
+                <button type="button" onClick={() => setPromDate(shiftIsoDate(todayIst(), 1))}>+१ दिवस</button>
+                <button type="button" data-testid="prom-preset-3d" onClick={() => setPromDate(shiftIsoDate(todayIst(), 3))}>+३ दिवस</button>
+                <button type="button" onClick={() => setPromDate(shiftIsoDate(todayIst(), 7))}>+७ दिवस</button>
+              </div>
+            </div>
             <div className="form-grid">
               <div className="field"><label>तारीख</label><input type="date" value={promDate} onChange={e => setPromDate(e.target.value)} required /></div>
               <div className="field"><label>अपेक्षित रक्कम (₹)</label><input value={promAmt} onChange={e => setPromAmt(e.target.value)} /></div>
@@ -689,15 +762,27 @@ export function CustomerDetailScreen({
                 <strong>{p.date}</strong> · {formatInr(BigInt(p.amountPaise), hideAmounts)}
                 <div style={{fontSize: '0.84rem', color: 'var(--muted)'}}>{p.note || 'वायदा'}</div>
               </div>
-              <button
-                type="button"
-                onClick={() => onSaveMeta({
-                  ...loan.meta,
-                  promises: loan.meta.promises.map(x => x.id === p.id ? {...x, status: x.status === 'done' ? 'pending' : 'done'} : x)
-                })}
-              >
-                {p.status === 'done' ? 'पूर्ण ✓' : 'पूर्ण करा'}
-              </button>
+              <div className="row">
+                <button
+                  type="button"
+                  onClick={() => onSaveMeta({
+                    ...loan.meta,
+                    promises: loan.meta.promises.map(x => x.id === p.id ? {...x, status: x.status === 'done' ? 'pending' : 'done'} : x)
+                  })}
+                >
+                  {p.status === 'done' ? 'पूर्ण ✓' : 'पूर्ण करा'}
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => onSaveMeta({
+                    ...loan.meta,
+                    promises: loan.meta.promises.filter(x => x.id !== p.id)
+                  })}
+                >
+                  हटवा
+                </button>
+              </div>
             </div>
           ))}
         </div>
@@ -775,6 +860,40 @@ export function CustomerDetailScreen({
                 </button>
               </div>
             </div>
+
+            <div className="card stack" data-testid="doc-vault-card">
+              <strong>कागदपत्रे व फोटो Vault ({(loan.meta.docs ?? []).length})</strong>
+              <div className="form-grid">
+                <div className="field"><label>कागदपत्राचे नाव</label><input data-testid="doc-title-input" placeholder="उदा. आधार / करार पत्र" value={docTitle} onChange={e => setDocTitle(e.target.value)} /></div>
+                <div className="field"><label>फोटो / दस्तऐवज निवडा</label><input data-testid="doc-file-input" type="file" accept="image/*" onChange={handleDocUpload} /></div>
+              </div>
+              {(loan.meta.docs ?? []).length > 0 && (
+                <div className="grid">
+                  {(loan.meta.docs ?? []).map(d => (
+                    <div key={d.id} className="card stack" data-testid={`doc-item-${d.id}`}>
+                      <img src={d.dataUrl} alt={d.name} style={{width: '100%', maxHeight: 110, objectFit: 'cover', borderRadius: 6, cursor: 'pointer'}} onClick={() => setPreviewDoc(d)} />
+                      <div style={{fontSize: 12}}><strong>{d.name}</strong> · {d.uploadedAt}</div>
+                      <div className="row">
+                        <button type="button" onClick={() => setPreviewDoc(d)}>पहा</button>
+                        <button type="button" className="danger" data-testid={`doc-del-${d.id}`} onClick={() => handleDeleteDoc(d.id)}>हटवा</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {previewDoc && (
+              <div className="modal-backdrop" onClick={() => setPreviewDoc(null)}>
+                <div className="modal-card stack" onClick={e => e.stopPropagation()}>
+                  <div className="row" style={{justifyContent: 'space-between'}}>
+                    <strong>{previewDoc.name}</strong>
+                    <button type="button" onClick={() => setPreviewDoc(null)}>बंद</button>
+                  </div>
+                  <img src={previewDoc.dataUrl} alt={previewDoc.name} style={{width: '100%', maxHeight: '70vh', objectFit: 'contain', borderRadius: 8}} />
+                </div>
+              </div>
+            )}
 
             {showReceiptModal && (
               <div className="modal-backdrop" onClick={() => setShowReceiptModal(false)}>

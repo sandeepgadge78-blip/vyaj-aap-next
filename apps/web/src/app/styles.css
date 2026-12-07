@@ -102,6 +102,9 @@ th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--bord
 .error-box { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger); background: rgba(239,68,68,0.12); color: #fecaca; }
 :root[data-theme='light'] .error-box { color: #991b1b; }
 .info-box { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--accent); background: rgba(56,189,248,0.1); }
+.ok-box { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--ok); background: rgba(34,197,94,0.12); }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 0.76rem; border: 1px solid var(--border); background: var(--surface); }
 
 #printArea { display: none; }
 

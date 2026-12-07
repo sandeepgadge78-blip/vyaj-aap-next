@@ -48,7 +48,7 @@ test('React app: 6-digit PIN setup, loan, offline QR, CSV, udhaari conversion, f
   await page.getByTestId('dashboard-screen').waitFor({state:'visible'});
 
   // २. सेटिंग्जमध्ये UPI ID नोंदवा (Offline QR साठी).
-  await page.getByRole('button',{name:'बॅकअप व सेटिंग्ज'}).click();
+  await page.getByRole('button',{name:'बॅकअप Vault उघडा'}).click();
   await page.getByTestId('settings-screen').waitFor({state:'visible'});
   await page.getByTestId('settings-upi-id').fill('demo@upi');
   await page.getByTestId('bottom-home').click();
@@ -108,6 +108,64 @@ test('React app: 6-digit PIN setup, loan, offline QR, CSV, udhaari conversion, f
   await page.getByTestId('btn-foreclose-commit').click();
   await page.getByText('खाते पुन्हा सुरू करा').waitFor({state:'visible'});
 
+  // ७ब. Day Summary, Month Activity, Analytics / Risk / Universal Search व WA Recovery Queue.
+  await page.getByTestId('bottom-home').click();
+  await page.getByTestId('dash-health-card').waitFor({state:'visible'});
+  await page.getByTestId('btn-custom-dash').click();
+  await page.getByTestId('custom-dash-modal').waitFor({state:'visible'});
+  await page.getByTestId('custom-dash-modal').getByRole('button',{name:'बंद'}).click();
+  await page.getByTestId('btn-promise-drawer').click();
+  await page.getByTestId('promise-drawer-modal').waitFor({state:'visible'});
+  await page.getByTestId('promise-drawer-modal').getByRole('button',{name:'बंद'}).click();
+
+  await page.getByTestId('dash-day-summary').click();
+  await page.getByTestId('day-summary-screen').waitFor({state:'visible'});
+  await page.getByTestId('bottom-home').click();
+  await page.getByTestId('dash-month-activity').click();
+  await page.getByTestId('month-activity-screen').waitFor({state:'visible'});
+
+  await page.getByTestId('bottom-home').click();
+  await page.getByTestId('dash-analytics').click();
+  await page.getByTestId('analytics-risk-search').waitFor({state:'visible'});
+  await page.getByTestId('tab-analytics-risk').click();
+  await page.locator('[data-testid^="risk-row-"]').first().waitFor({state:'visible'});
+  await page.getByTestId('tab-analytics-search').click();
+  await page.getByTestId('universal-search-input').fill('रमेश');
+  await page.getByTestId('universal-search-results').waitFor({state:'visible'});
+  await page.getByTestId('subtab-recovery').click();
+  await page.getByTestId('recovery-queue-screen').waitFor({state:'visible'});
+
+  // ७क. Smart मराठी Voice / SMS 2-Step Confirm व System Guardian Self-Tests.
+  await page.getByTestId('bottom-home').click();
+  await page.getByTestId('dash-smart').click();
+  await page.getByTestId('smart-tools-screen').waitFor({state:'visible'});
+  await page.getByTestId('voice-text-input').fill('रमेश 250 UPI जमा');
+  await page.getByTestId('voice-parse-btn').click();
+  await page.getByTestId('smart-confirm-box').waitFor({state:'visible'});
+  await page.getByTestId('smart-draft-confirm').click();
+  await page.getByTestId('smart-commit-msg').waitFor({state:'visible'});
+
+  await page.getByTestId('subtab-guardian').click();
+  await page.getByTestId('guardian-screen').waitFor({state:'visible'});
+  await page.getByTestId('tab-guardian-tm').click();
+  await page.getByTestId('tm-summary').waitFor({state:'visible'});
+  await page.getByTestId('tab-guardian-selftest').click();
+  const selfTexts=await page.getByTestId('selftest-row').allTextContents();
+  assert.ok(selfTexts.length>=5&&selfTexts.every(t=>t.includes('PASS')),`Unexpected selfTest rows: ${selfTexts.join('; ')}`);
+
+  // ७ड. Customer Soft-Delete -> Recycle Bin -> Restore -> Audit Log.
+  await page.getByTestId('bottom-home').click();
+  await page.getByTestId('dash-customers').click();
+  await page.locator('[data-testid^="open-customer-"]').first().click();
+  await page.getByTestId('customer-detail').waitFor({state:'visible'});
+  await page.getByTestId('btn-soft-delete-loan').click();
+  await page.getByTestId('bottom-home').click();
+  assert.equal(await page.getByTestId('kpi-principal').textContent(),'₹0.00');
+  await page.getByTestId('dash-recycle').click();
+  await page.getByTestId('recycle-audit-screen').waitFor({state:'visible'});
+  await page.locator('[data-testid^="restore-loan-"]').first().click();
+  await page.getByTestId('tab-audit-log').click();
+
   // ८. BigInt व्याज व EMI कॅल्क्युलेटर.
   await page.getByTestId('bottom-home').click();
   await page.getByRole('button',{name:'कॅल्क्युलेटर'}).click();
@@ -117,7 +175,7 @@ test('React app: 6-digit PIN setup, loan, offline QR, CSV, udhaari conversion, f
 
   // ९. Encrypted .vyaj Export (Critical PIN Permit).
   await page.getByTestId('bottom-home').click();
-  await page.getByRole('button',{name:'बॅकअप व सेटिंग्ज'}).click();
+  await page.getByRole('button',{name:'बॅकअप Vault उघडा'}).click();
   await page.getByTestId('settings-screen').waitFor({state:'visible'});
   const dlPromise=page.waitForEvent('download');
   await page.getByTestId('btn-export-vyaj').click();
