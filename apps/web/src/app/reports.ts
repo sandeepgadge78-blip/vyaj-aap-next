@@ -214,3 +214,40 @@ export function buildReceiptQr(prefs: AppPreferences, loanName: string, amountPa
   });
   return {uri, svgUrl: generateQrSvgDataUrl(uri)};
 }
+
+export function buildFyStatementA4Html(
+  prefs: AppPreferences,
+  fyLabel: string,
+  startDate: string,
+  endDate: string,
+  stats: {
+    disbursed: bigint;
+    recovered: bigint;
+    interestAssessed: bigint;
+    udGiven: bigint;
+    udRepaid: bigint;
+    expense: bigint;
+    netLiquid: bigint;
+    closingPrincipal: bigint;
+  }
+): string {
+  return `
+    <div class="pw-head">
+      <div class="pw-title">${esc(prefs.bizName)} — वार्षिक आर्थिक विवरणपत्र (${esc(fyLabel)})</div>
+      <div class="pw-sub">कालावधी: ${esc(startDate)} ते ${esc(endDate)} · मालक: ${esc(prefs.ownerName)} · प्रिंट: ${esc(todayIst())}</div>
+    </div>
+    <table class="pw-tbl">
+      <thead><tr><th>तपशील</th><th class="pw-num">रक्कम</th></tr></thead>
+      <tbody>
+        <tr><td>नवीन / अतिरिक्त मुद्दल वाटप (Disbursed)</td><td class="pw-num">${esc(formatInr(stats.disbursed, false))}</td></tr>
+        <tr><td>आकारलेले एकूण व्याज (Assessed Interest)</td><td class="pw-num">${esc(formatInr(stats.interestAssessed, false))}</td></tr>
+        <tr><td>एकूण वसुली जमा (Recovered)</td><td class="pw-num">${esc(formatInr(stats.recovered, false))}</td></tr>
+        <tr><td>उधारी दिलेली रक्कम</td><td class="pw-num">${esc(formatInr(stats.udGiven, false))}</td></tr>
+        <tr><td>उधारी परत जमा</td><td class="pw-num">${esc(formatInr(stats.udRepaid, false))}</td></tr>
+        <tr><td>कार्यालयीन खर्च (Expense)</td><td class="pw-num">${esc(formatInr(stats.expense, false))}</td></tr>
+        <tr><td>बंद सक्रिय मुद्दल (Closing Principal)</td><td class="pw-num">${esc(formatInr(stats.closingPrincipal, false))}</td></tr>
+        <tr><td>निव्वळ रोख + बँक शिल्लक (Net Liquid)</td><td class="pw-num"><strong>${esc(formatInr(stats.netLiquid, false))}</strong></td></tr>
+      </tbody>
+    </table>
+  `;
+}

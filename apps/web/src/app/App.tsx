@@ -47,6 +47,8 @@ import {AnalyticsRiskSearchScreen, computeBusinessHealth} from './components/Ana
 import {DaySummaryScreen, MonthActivityScreen} from './components/DayAndMonthScreens';
 import {RecoveryQueueScreen, SmartToolsScreen} from './components/SmartToolsAndRecovery';
 import {RecycleAndAuditScreen, SystemGuardianScreen} from './components/SystemGuardianAndRecycle';
+import {CalendarAndFyScreen, GuarantorExplorerScreen, SimulationSandboxScreen} from './components/BusinessEnhancements';
+import {CloudSyncAndDrivePanel} from './components/CloudSyncAndDrivePanel';
 import {buildMasterMonthlyA4Html, exportMonthlyCsv, printHtmlA4} from './reports';
 
 const NAV_MARKER = 'vyaj-infinity-x-nav-v1';
@@ -91,8 +93,8 @@ export function App() {
   const [failures, setFailures] = useState(0);
   const [retryAfterMs, setRetryAfterMs] = useState(0);
   const [showNewLoanForm, setShowNewLoanForm] = useState(false);
-  const [reportsSubTab, setReportsSubTab] = useState<'calc' | 'analytics' | 'recovery'>('calc');
-  const [moreSubTab, setMoreSubTab] = useState<'backup' | 'smart' | 'guardian' | 'recycle'>('backup');
+  const [reportsSubTab, setReportsSubTab] = useState<'calc' | 'analytics' | 'recovery' | 'calendar' | 'guarantor' | 'sim'>('calc');
+  const [moreSubTab, setMoreSubTab] = useState<'backup' | 'sync' | 'smart' | 'guardian' | 'recycle'>('backup');
   const [showCustomDashModal, setShowCustomDashModal] = useState(false);
   const [showPromiseDrawer, setShowPromiseDrawer] = useState(false);
 
@@ -604,6 +606,12 @@ export function App() {
                     {isFlagEnabled(prefs, 'systemGuardian') && (
                       <button type="button" data-testid="dash-guardian" onClick={() => {setMoreSubTab('guardian'); dispatchNav({type: 'root', id: 'more'});}}>System Guardian</button>
                     )}
+                    <button type="button" data-testid="dash-calendar" onClick={() => {setReportsSubTab('calendar'); dispatchNav({type: 'root', id: 'reports'});}}>कॅलेंडर व FY</button>
+                    <button type="button" data-testid="dash-guarantor" onClick={() => {setReportsSubTab('guarantor'); dispatchNav({type: 'root', id: 'reports'});}}>जामीनदार ३६०</button>
+                    {isFlagEnabled(prefs, 'simulationMode') && (
+                      <button type="button" data-testid="dash-simulation" onClick={() => {setReportsSubTab('sim'); dispatchNav({type: 'root', id: 'reports'});}}>Simulation</button>
+                    )}
+                    <button type="button" data-testid="dash-sync-drive" onClick={() => {setMoreSubTab('sync'); dispatchNav({type: 'root', id: 'more'});}}>Sync व Drive</button>
                     <button type="button" data-testid="dash-recycle" onClick={() => {setMoreSubTab('recycle'); dispatchNav({type: 'root', id: 'more'});}}>रीसायकल बिन व ऑडिट</button>
                     <button type="button" onClick={() => {setReportsSubTab('calc'); dispatchNav({type: 'root', id: 'reports'});}}>कॅल्क्युलेटर</button>
                   </div>
@@ -619,6 +627,7 @@ export function App() {
           loans={portfolio.loans}
           activeYm={activeYm}
           hideAmounts={prefs.hideAmounts}
+          defaultRate={prefs.defaultRate}
           showNewForm={showNewLoanForm || nav.screen.id === 'new'}
           onOpenNew={() => setShowNewLoanForm(v => !v)}
           onOpenCustomer={id => dispatchNav({type: 'customer', id})}
@@ -712,6 +721,11 @@ export function App() {
               <button type="button" data-testid="subtab-analytics" className={reportsSubTab === 'analytics' ? 'active' : ''} onClick={() => setReportsSubTab('analytics')}>Analytics · Risk · शोध</button>
             )}
             <button type="button" data-testid="subtab-recovery" className={reportsSubTab === 'recovery' ? 'active' : ''} onClick={() => setReportsSubTab('recovery')}>WA वसुली रांग</button>
+            <button type="button" data-testid="subtab-calendar" className={reportsSubTab === 'calendar' ? 'active' : ''} onClick={() => setReportsSubTab('calendar')}>कॅलेंडर व FY</button>
+            <button type="button" data-testid="subtab-guarantor" className={reportsSubTab === 'guarantor' ? 'active' : ''} onClick={() => setReportsSubTab('guarantor')}>जामीनदार ३६०</button>
+            {isFlagEnabled(prefs, 'simulationMode') && (
+              <button type="button" data-testid="subtab-sim" className={reportsSubTab === 'sim' ? 'active' : ''} onClick={() => setReportsSubTab('sim')}>Simulation</button>
+            )}
           </div>
           {reportsSubTab === 'calc' && <ToolsScreen hideAmounts={prefs.hideAmounts} />}
           {reportsSubTab === 'analytics' && (
@@ -732,6 +746,30 @@ export function App() {
               onOpenCustomer={id => dispatchNav({type: 'customer', id})}
             />
           )}
+          {reportsSubTab === 'calendar' && (
+            <CalendarAndFyScreen
+              portfolio={portfolio}
+              prefs={prefs}
+              activeYm={activeYm}
+              hideAmounts={prefs.hideAmounts}
+              onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+            />
+          )}
+          {reportsSubTab === 'guarantor' && (
+            <GuarantorExplorerScreen
+              portfolio={portfolio}
+              hideAmounts={prefs.hideAmounts}
+              onOpenCustomer={id => dispatchNav({type: 'customer', id})}
+            />
+          )}
+          {reportsSubTab === 'sim' && (
+            <SimulationSandboxScreen
+              rawLog={rawLog}
+              portfolio={portfolio}
+              activeYm={activeYm}
+              hideAmounts={prefs.hideAmounts}
+            />
+          )}
         </div>
       )}
 
@@ -739,6 +777,7 @@ export function App() {
         <div className="stack">
           <div className="tabs">
             <button type="button" className={moreSubTab === 'backup' ? 'active' : ''} onClick={() => setMoreSubTab('backup')}>बॅकअप व सेटिंग्ज</button>
+            <button type="button" data-testid="subtab-sync" className={moreSubTab === 'sync' ? 'active' : ''} onClick={() => setMoreSubTab('sync')}>Sync व Drive</button>
             {isFlagEnabled(prefs, 'voiceAndOcr') && (
               <button type="button" data-testid="subtab-smart" className={moreSubTab === 'smart' ? 'active' : ''} onClick={() => setMoreSubTab('smart')}>मराठी आवाज / SMS / OCR</button>
             )}
@@ -755,6 +794,16 @@ export function App() {
               onRequestCriticalPin={requestCriticalPin}
               onLockNow={lockNow}
               onReloadLedger={() => loadLedger(runtime)}
+            />
+          )}
+          {moreSubTab === 'sync' && (
+            <CloudSyncAndDrivePanel
+              runtime={runtime}
+              rawLog={rawLog}
+              portfolio={portfolio}
+              prefs={prefs}
+              onUpdatePrefs={setPrefs}
+              onRequestCriticalPin={requestCriticalPin}
             />
           )}
           {moreSubTab === 'smart' && (

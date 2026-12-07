@@ -290,7 +290,8 @@ export function BackupSettingsScreen({
     ['emiCalculator', 'EMI कॅल्क्युलेटर'],
     ['analyticsCharts', 'Analytics व Risk'],
     ['systemGuardian', 'System Guardian'],
-    ['timeMachine', 'Time Machine']
+    ['timeMachine', 'Time Machine'],
+    ['simulationMode', 'Simulation (What-If)']
   ];
 
   async function handleSafeCacheClean() {
@@ -314,12 +315,17 @@ export function BackupSettingsScreen({
       {statusMsg && <div className="info-box">{statusMsg}</div>}
 
       <div className="card stack">
-        <strong>व्यवसाय प्रोफाइल व UPI ID (Offline पावती QR साठी)</strong>
+        <strong>व्यवसाय प्रोफाइल, डिफॉल्ट व्याजदर व UPI ID</strong>
         <div className="form-grid">
           <div className="field"><label>व्यवसायाचे नाव</label><input value={prefs.bizName} onChange={e => onUpdatePrefs({...prefs, bizName: e.target.value})} /></div>
           <div className="field"><label>मालकाचे नाव</label><input value={prefs.ownerName} onChange={e => onUpdatePrefs({...prefs, ownerName: e.target.value})} /></div>
           <div className="field"><label>UPI ID</label><input data-testid="settings-upi-id" placeholder="name@upi" value={prefs.upiId} onChange={e => onUpdatePrefs({...prefs, upiId: e.target.value})} /></div>
+          <div className="field"><label>डीफॉल्ट मासिक दर (%)</label><input data-testid="settings-default-rate" value={prefs.defaultRate} onChange={e => onUpdatePrefs({...prefs, defaultRate: e.target.value})} /></div>
         </div>
+        <label className="row" style={{cursor: 'pointer'}}>
+          <input type="checkbox" style={{width: 'auto'}} checked={prefs.autoCashbookLink} onChange={e => onUpdatePrefs({...prefs, autoCashbookLink: e.target.checked})} />
+          <span>ऑटो डबल-एंट्री कॅशबुक लिंकिंग (रोख/बँक/UPI अचूक नोंद)</span>
+        </label>
       </div>
 
       <div className="card stack">

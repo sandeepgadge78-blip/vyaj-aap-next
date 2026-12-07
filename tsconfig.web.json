@@ -16,7 +16,8 @@
       "@vyaj/finance/*": ["packages/financial-core/src/*"],
       "@vyaj/data/*": ["packages/data/src/*"],
       "@vyaj/security/*": ["packages/security/src/*"],
-      "@vyaj/backup/*": ["packages/backup/src/*"]
+      "@vyaj/backup/*": ["packages/backup/src/*"],
+      "@vyaj/sync/*": ["packages/sync/src/*"]
     },
     "types": ["node"]
   },

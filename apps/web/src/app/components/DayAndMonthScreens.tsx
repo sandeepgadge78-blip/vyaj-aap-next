@@ -82,26 +82,21 @@ export function DaySummaryScreen({
 
   function printDayA4() {
     const html = `
-      <div class="a4-sheet">
-        <div class="a4-header">
-          <div>
-            <h2>${escHtml(prefs.bizName)} — दैनिक व्यवहार अहवाल</h2>
-            <div class="a4-meta">तारीख: ${escHtml(date)}</div>
-          </div>
-          <div class="a4-meta">आवक: ${escHtml(formatInr(totalIn))} · जावक: ${escHtml(formatInr(totalOut))}</div>
-        </div>
-        <div class="a4-kpis">
-          <div class="a4-kpi"><small>रोख आवक / जावक</small><div>${escHtml(formatInr(cashIn))} / ${escHtml(formatInr(cashOut))}</div></div>
-          <div class="a4-kpi"><small>बँक आवक / जावक</small><div>${escHtml(formatInr(bankIn))} / ${escHtml(formatInr(bankOut))}</div></div>
-          <div class="a4-kpi"><small>निव्वळ दिवस</small><div>${escHtml(formatInr(totalIn - totalOut))}</div></div>
-        </div>
-        <table class="a4-table">
-          <thead><tr><th>तपशील</th><th>माध्यम</th><th>प्रकार</th><th class="num">रक्कम</th></tr></thead>
-          <tbody>
-            ${visible.map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(r.account)}</td><td>${r.direction === 'in' ? 'जमा' : 'खर्च/दिले'}</td><td class="num">${escHtml(formatInr(r.amount))}</td></tr>`).join('') || '<tr><td colspan="4">या दिवशी व्यवहार नाहीत</td></tr>'}
-          </tbody>
-        </table>
+      <div class="pw-head">
+        <div class="pw-title">${escHtml(prefs.bizName)} — दैनिक व्यवहार अहवाल (${escHtml(date)})</div>
+        <div class="pw-sub">आवक: ${escHtml(formatInr(totalIn))} · जावक: ${escHtml(formatInr(totalOut))}</div>
       </div>
+      <div class="pw-kpi">
+        <span>रोख आवक / जावक: ${escHtml(formatInr(cashIn))} / ${escHtml(formatInr(cashOut))}</span>
+        <span>बँक आवक / जावक: ${escHtml(formatInr(bankIn))} / ${escHtml(formatInr(bankOut))}</span>
+        <span>निव्वळ दिवस: <strong>${escHtml(formatInr(totalIn - totalOut))}</strong></span>
+      </div>
+      <table class="pw-tbl">
+        <thead><tr><th>तपशील</th><th>माध्यम</th><th>प्रकार</th><th class="pw-num">रक्कम</th></tr></thead>
+        <tbody>
+          ${visible.map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(r.account)}</td><td>${r.direction === 'in' ? 'जमा' : 'खर्च/दिले'}</td><td class="pw-num">${escHtml(formatInr(r.amount))}</td></tr>`).join('') || '<tr><td colspan="4">या दिवशी व्यवहार नाहीत</td></tr>'}
+        </tbody>
+      </table>
     `;
     printHtmlA4(html);
   }
@@ -196,24 +191,19 @@ export function MonthActivityScreen({
 
   function printMonthActivityA4() {
     const html = `
-      <div class="a4-sheet">
-        <div class="a4-header">
-          <div>
-            <h2>${escHtml(prefs.bizName)} — मासिक नोंदी (${escHtml(activeYm)})</h2>
-            <div class="a4-meta">टॅब: ${escHtml(tab)} · नोंदी: ${filtered.length}</div>
-          </div>
-          <div class="a4-meta">एकूण रक्कम: ${escHtml(formatInr(totalAmt))}</div>
-        </div>
-        <table class="a4-table">
-          <thead><tr><th>तारीख</th><th>खाते</th><th>तपशील</th><th class="num">रक्कम</th></tr></thead>
-          <tbody>
-            ${filtered.map(a => {
-              const nm = loanNameMap.get(a.refId) ?? udNameMap.get(a.refId) ?? a.refId;
-              return `<tr><td>${escHtml(a.date)}</td><td>${escHtml(nm)}</td><td>${escHtml(a.label)}</td><td class="num">${escHtml(formatInr(a.amountPaise))}</td></tr>`;
-            }).join('') || '<tr><td colspan="4">या महिन्यात नोंदी नाहीत</td></tr>'}
-          </tbody>
-        </table>
+      <div class="pw-head">
+        <div class="pw-title">${escHtml(prefs.bizName)} — मासिक नोंदी (${escHtml(activeYm)})</div>
+        <div class="pw-sub">टॅब: ${escHtml(tab)} · नोंदी: ${filtered.length} · एकूण रक्कम: ${escHtml(formatInr(totalAmt))}</div>
       </div>
+      <table class="pw-tbl">
+        <thead><tr><th>तारीख</th><th>खाते</th><th>तपशील</th><th class="pw-num">रक्कम</th></tr></thead>
+        <tbody>
+          ${filtered.map(a => {
+            const nm = loanNameMap.get(a.refId) ?? udNameMap.get(a.refId) ?? a.refId;
+            return `<tr><td>${escHtml(a.date)}</td><td>${escHtml(nm)}</td><td>${escHtml(a.label)}</td><td class="pw-num">${escHtml(formatInr(a.amountPaise))}</td></tr>`;
+          }).join('') || '<tr><td colspan="4">या महिन्यात नोंदी नाहीत</td></tr>'}
+        </tbody>
+      </table>
     `;
     printHtmlA4(html);
   }

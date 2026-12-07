@@ -12,7 +12,8 @@ export default defineConfig({
       '@vyaj/finance': resolve(rootDir, 'packages/financial-core/src'),
       '@vyaj/data': resolve(rootDir, 'packages/data/src'),
       '@vyaj/security': resolve(rootDir, 'packages/security/src'),
-      '@vyaj/backup': resolve(rootDir, 'packages/backup/src')
+      '@vyaj/backup': resolve(rootDir, 'packages/backup/src'),
+      '@vyaj/sync': resolve(rootDir, 'packages/sync/src')
     }
   },
   server: {

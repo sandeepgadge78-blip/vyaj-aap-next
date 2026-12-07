@@ -166,6 +166,31 @@ test('React app: 6-digit PIN setup, loan, offline QR, CSV, udhaari conversion, f
   await page.locator('[data-testid^="restore-loan-"]').first().click();
   await page.getByTestId('tab-audit-log').click();
 
+  // ७इ. Phase 07: कॅलेंडर/FY, जामीनदार ३६०, Simulation Sandbox व Sync/Drive Console.
+  await page.getByTestId('bottom-home').click();
+  await page.getByTestId('dash-calendar').click();
+  await page.getByTestId('calendar-fy-screen').waitFor({state:'visible'});
+  await page.getByTestId('cal-day-1').click();
+  await page.getByTestId('cal-day-detail').waitFor({state:'visible'});
+  await page.getByTestId('tab-fy').click();
+  await page.getByTestId('fy-statement-card').waitFor({state:'visible'});
+
+  await page.getByTestId('subtab-guarantor').click();
+  await page.getByTestId('guarantor-screen').waitFor({state:'visible'});
+
+  await page.getByTestId('subtab-sim').click();
+  await page.getByTestId('simulation-screen').waitFor({state:'visible'});
+  await page.getByTestId('sim-rate-input').fill('3');
+  await page.getByTestId('sim-pay-input').fill('10000');
+  assert.match(await page.getByTestId('sim-result-box').textContent(),/₹3,600\.00/);
+
+  await page.getByTestId('bottom-home').click();
+  await page.getByTestId('dash-sync-drive').click();
+  await page.getByTestId('sync-drive-panel').waitFor({state:'visible'});
+  await page.getByTestId('sync-analyze-btn').click();
+  assert.match(await page.getByTestId('sync-plan-result').textContent(),/matching/);
+  await page.getByTestId('plugin-registry-card').waitFor({state:'visible'});
+
   // ८. BigInt व्याज व EMI कॅल्क्युलेटर.
   await page.getByTestId('bottom-home').click();
   await page.getByRole('button',{name:'कॅल्क्युलेटर'}).click();

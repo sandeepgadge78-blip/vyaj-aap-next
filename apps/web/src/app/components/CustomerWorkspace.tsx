@@ -11,6 +11,7 @@ interface CustomersListProps {
   loans: LoanSummary[];
   activeYm: string;
   hideAmounts: boolean;
+  defaultRate?: string;
   showNewForm: boolean;
   onOpenNew: () => void;
   onOpenCustomer: (id: string) => void;
@@ -21,6 +22,7 @@ export function CustomersListScreen({
   loans,
   activeYm,
   hideAmounts,
+  defaultRate = '2',
   showNewForm,
   onOpenNew,
   onOpenCustomer,
@@ -29,13 +31,15 @@ export function CustomersListScreen({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'due' | 'paid' | 'closed'>('all');
   const [jobFilter, setJobFilter] = useState<'all' | 'govt' | 'private'>('all');
+  const [pageIdx, setPageIdx] = useState(0);
+  const [showAllRows, setShowAllRows] = useState(false);
 
   const [name, setName] = useState('');
   const [mobile, setMobile] = useState('');
   const [guarantor, setGuarantor] = useState('');
   const [jobType, setJobType] = useState<'govt' | 'private' | 'business' | 'other'>('other');
   const [principal, setPrincipal] = useState('');
-  const [rate, setRate] = useState('2');
+  const [rate, setRate] = useState(defaultRate);
   const [period, setPeriod] = useState<'monthly' | 'daily' | 'yearly'>('monthly');
   const [method, setMethod] = useState<'reducing' | 'flat'>('reducing');
   const [medium, setMedium] = useState<'cash' | 'bank' | 'upi'>('cash');
@@ -222,21 +226,39 @@ export function CustomersListScreen({
       <div className="stack">
         {filtered.length === 0 ? (
           <div className="card">कोणतेही ग्राहक खाते आढळले नाही.</div>
-        ) : (
-          filtered.map(l => (
-            <div key={l.id} className="list-item" data-testid={`customer-row-${l.id}`}>
-              <div>
-                <strong>{l.meta.name}</strong> {l.meta.closed && <span className="pill">बंद</span>}
-                <div style={{fontSize: '0.84rem', color: 'var(--muted)'}}>
-                  मुद्दल: {formatInr(l.actualPrincipal, hideAmounts)} · मासिक व्याज: {formatInr(l.monthInterest, hideAmounts)} · बाकी व्याज: {formatInr(l.due, hideAmounts)}
+        ) : (() => {
+          const PAGE_SIZE = 25;
+          const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+          const safePage = Math.min(pageIdx, totalPages - 1);
+          const displayed = showAllRows ? filtered : filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+          return (
+            <>
+              {filtered.length > PAGE_SIZE && (
+                <div className="row" style={{justifyContent: 'space-between'}}>
+                  <small style={{color: 'var(--muted)'}}>एकूण {filtered.length} खाती · पृष्ठ {safePage + 1}/{totalPages}</small>
+                  <div className="row">
+                    <button type="button" disabled={safePage === 0 || showAllRows} onClick={() => setPageIdx(p => Math.max(0, p - 1))}>◀ मागचे</button>
+                    <button type="button" disabled={safePage >= totalPages - 1 || showAllRows} onClick={() => setPageIdx(p => Math.min(totalPages - 1, p + 1))}>पुढचे ▶</button>
+                    <button type="button" onClick={() => setShowAllRows(v => !v)}>{showAllRows ? '२५ प्रति पृष्ठ' : 'सर्व दाखवा'}</button>
+                  </div>
                 </div>
-              </div>
-              <button type="button" data-testid={`open-customer-${l.id}`} onClick={() => onOpenCustomer(l.id)}>
-                उघडा
-              </button>
-            </div>
-          ))
-        )}
+              )}
+              {displayed.map(l => (
+                <div key={l.id} className="list-item" data-testid={`customer-row-${l.id}`}>
+                  <div>
+                    <strong>{l.meta.name}</strong> {l.meta.closed && <span className="pill">बंद</span>}
+                    <div style={{fontSize: '0.84rem', color: 'var(--muted)'}}>
+                      मुद्दल: {formatInr(l.actualPrincipal, hideAmounts)} · मासिक व्याज: {formatInr(l.monthInterest, hideAmounts)} · बाकी व्याज: {formatInr(l.due, hideAmounts)}
+                    </div>
+                  </div>
+                  <button type="button" data-testid={`open-customer-${l.id}`} onClick={() => onOpenCustomer(l.id)}>
+                    उघडा
+                  </button>
+                </div>
+              ))}
+            </>
+          );
+        })()}
       </div>
     </div>
   );

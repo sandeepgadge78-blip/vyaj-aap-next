@@ -97,6 +97,10 @@ export interface AppPreferences {
   bizName: string;
   ownerName: string;
   upiId: string;
+  defaultRate: string;
+  autoCashbookLink: boolean;
+  driveOAuthClientId: string;
+  firebaseDemoEnabled: boolean;
 }
 
 export interface LoanHistoryEntry {
@@ -342,7 +346,11 @@ export function loadPreferences(owner = DEFAULT_OWNER): AppPreferences {
     theme: 'dark',
     bizName: 'व्याज इन्फिनिटी X (Demo)',
     ownerName: 'मालक',
-    upiId: ''
+    upiId: '',
+    defaultRate: '2',
+    autoCashbookLink: true,
+    driveOAuthClientId: '',
+    firebaseDemoEnabled: false
   };
   try {
     const raw = localStorage.getItem(STORAGE_PREFS_PREFIX + owner);

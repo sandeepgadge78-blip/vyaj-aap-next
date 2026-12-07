@@ -34,7 +34,7 @@ export function UdhaariScreen({items, prefs, hideAmounts, onCommit, onSaveUdhaar
   const [passbookItem, setPassbookItem] = useState<UdhaariSummary | null>(null);
   const [actionAmt, setActionAmt] = useState<Record<string, string>>({});
   const [convertTarget, setConvertTarget] = useState<UdhaariSummary | null>(null);
-  const [convRate, setConvRate] = useState('2');
+  const [convRate, setConvRate] = useState(prefs.defaultRate || '2');
   const [convPeriod, setConvPeriod] = useState<'monthly' | 'daily' | 'yearly'>('monthly');
   const [convMethod, setConvMethod] = useState<'reducing' | 'flat'>('reducing');
   const [err, setErr] = useState<string | null>(null);

@@ -113,6 +113,55 @@ declare module '@vyaj/data/web-financial-service.mjs' {
 declare module '@vyaj/backup/browser-archive.mjs' {
   export function createBackupRecoveryKey(): string;
   export function deriveRestoreLedgerKey(file: Blob, secret: string, owner: string, stream: string): Promise<CryptoKey>;
+  export function openArchive(file: Blob, secret: string): Promise<{ payload: unknown; fingerprint: string; summary?: { pendingEvents?: number } }>;
+}
+
+declare module '@vyaj/backup/drive-backup-client.mjs' {
+  export interface DriveFileMeta {
+    id: string;
+    name: string;
+    size?: string | number;
+    createdTime?: string;
+    appProperties?: Record<string, string>;
+  }
+  export function createDriveBackupClient(opts: {
+    getAccessToken: () => Promise<string> | string;
+    fetchImpl?: typeof fetch;
+    verifyArchive?: (blob: Blob, secret: string) => Promise<{ fingerprint: string; summary?: { pendingEvents?: number } }>;
+  }): {
+    ensureBackupFolders: () => Promise<{ rootId: string; folders: Record<string, string> }>;
+    uploadEncryptedCopy: (opts: {
+      tier: 'demo' | 'latest' | 'half-monthly' | 'monthly-permanent' | 'emergency' | 'manual';
+      month: string;
+      fileName: string;
+      file: Blob;
+      fingerprint: string;
+      owner: string;
+      stream: string;
+    }) => Promise<{ id: string; name: string; tier: string; month: string; size: number; fingerprint: string }>;
+    listByTier: (tier: 'demo' | 'latest' | 'half-monthly' | 'monthly-permanent' | 'emergency' | 'manual', month?: string | null) => Promise<DriveFileMeta[]>;
+    pruneDriveMonth: (opts: { month: string; secret: string; keepLatestFileId?: string | null }) => Promise<{ month: string; keptPermanentId: string; deletedIds: readonly string[] }>;
+  };
+}
+
+declare module '@vyaj/sync/conflict-resolver.mjs' {
+  export interface SyncConflictResolution {
+    action: string;
+    status: string;
+    requiresUserReview: boolean;
+    autoApplied: boolean;
+    reason?: string;
+    conflictingIds?: readonly string[];
+    pendingToPush?: readonly string[];
+    adoptedEvents?: readonly string[];
+    mergedLog?: readonly string[];
+  }
+  export function resolveSyncConflict(opts: {
+    localLog: readonly string[];
+    remoteLog: readonly string[];
+    confirmedCount?: number;
+    closedMonths?: readonly string[];
+  }): SyncConflictResolution;
 }
 
 declare module '@vyaj/data/legacy-migration.mjs' {
