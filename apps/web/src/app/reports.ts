@@ -67,6 +67,35 @@ export function buildMonthlyCsvContent(portfolio: PortfolioView, activeYm: strin
   return '\uFEFF' + lines.join('\r\n');
 }
 
+function triggerCsvDownload(filename: string, lines: string[][]): void {
+  const bomContent = '\uFEFF' + lines.map(row => row.map(csvCell).join(',')).join('\r\n');
+  const blob = new Blob([bomContent], {type: 'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function exportCashbookCsv(portfolio: PortfolioView, activeYm: string): void {
+  const rows: string[][] = [['दिनांक', 'जर्नल ID', 'खाते', 'आवक (Debit ₹)', 'जावक (Credit ₹)']];
+  for (const e of portfolio.entries) {
+    for (const p of e.postings) {
+      rows.push([e.date, e.id, p.account, paiseDecimal(p.debit), paiseDecimal(p.credit)]);
+    }
+  }
+  triggerCsvDownload(`vyaj-cashbook-${activeYm}.csv`, rows);
+}
+
+export function exportAuditCsv(portfolio: PortfolioView, activeYm: string): void {
+  const rows: string[][] = [['क्र.', 'इव्हेंट ID', 'दिनांक', 'प्रकार', 'उपकला', 'खाते संदर्भ', 'तपशील', 'रक्कम (₹)']];
+  for (const a of portfolio.auditLog) {
+    rows.push([String(a.seq), a.id, a.date, a.kind, a.subKind, a.refId, a.label, paiseDecimal(a.amountPaise)]);
+  }
+  triggerCsvDownload(`vyaj-audit-log-${activeYm}.csv`, rows);
+}
+
 export function exportMonthlyCsv(portfolio: PortfolioView, activeYm: string): void {
   const content = buildMonthlyCsvContent(portfolio, activeYm);
   const blob = new Blob([content], {type: 'text/csv;charset=utf-8;'});
@@ -248,6 +277,48 @@ export function buildFyStatementA4Html(
         <tr><td>बंद सक्रिय मुद्दल (Closing Principal)</td><td class="pw-num">${esc(formatInr(stats.closingPrincipal, false))}</td></tr>
         <tr><td>निव्वळ रोख + बँक शिल्लक (Net Liquid)</td><td class="pw-num"><strong>${esc(formatInr(stats.netLiquid, false))}</strong></td></tr>
       </tbody>
+    </table>
+  `;
+}
+
+export function buildDetailedMasterA4Html(portfolio: PortfolioView, prefs: AppPreferences, activeYm: string): string {
+  const rowsHtml = portfolio.loans.map((l, idx) => {
+    const pastDue = l.duesByMonth.filter(d => d.month < activeYm).reduce((s, d) => s + d.due, 0n);
+    const curDue = l.duesByMonth.find(d => d.month === activeYm)?.due ?? 0n;
+    const prom = l.meta.promises.find(p => p.status === 'pending')?.date ?? '-';
+    return `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(l.meta.name)}</strong>${l.meta.mobile ? `<br><small>${esc(l.meta.mobile)}</small>` : ''}</td>
+        <td>${esc(l.meta.guarantor || '-')}</td>
+        <td class="pw-num">${esc(formatInr(l.actualPrincipal, false))}</td>
+        <td class="pw-num">${esc(rateString(l.terms.rate))}%</td>
+        <td class="pw-num">${esc(formatInr(pastDue, false))}</td>
+        <td class="pw-num">${esc(formatInr(curDue, false))}</td>
+        <td class="pw-num">${esc(formatInr(l.due, false))}</td>
+        <td class="pw-num">${esc(formatInr(l.wallet, false))}</td>
+        <td>${esc(prom)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  return `
+    <div class="pw-head">
+      <div>
+        <div class="pw-title">${esc(prefs.bizName)} — विस्तृत पोर्टफोलिओ अहवाल (${esc(activeYm)})</div>
+        <div class="pw-sub">मालक: ${esc(prefs.ownerName)} · दिनांक: ${esc(todayIst())} · एकूण खाती: ${portfolio.loans.length}</div>
+      </div>
+    </div>
+    <div class="pw-kpi">
+      <span>रोख: <strong>${esc(formatInr(portfolio.cashBalance, false))}</strong></span>
+      <span>बँक: <strong>${esc(formatInr(portfolio.bankBalance, false))}</strong></span>
+      <span>भांडवल: <strong>${esc(formatInr(portfolio.capitalBalance, false))}</strong></span>
+      <span>खर्च: <strong>${esc(formatInr(portfolio.expenseBalance, false))}</strong></span>
+      <span>व्याज उत्पन्न: <strong>${esc(formatInr(portfolio.interestIncome, false))}</strong></span>
+    </div>
+    <table class="pw-tbl">
+      <thead><tr><th>क्र.</th><th>ग्राहक</th><th>जामीनदार</th><th>मुद्दल</th><th>दर</th><th>मागील बाकी</th><th>चालू बाकी</th><th>एकूण बाकी</th><th>वॉलेट</th><th>पुढील वायदा</th></tr></thead>
+      <tbody>${rowsHtml || '<tr><td colspan="10">नोंदी नाहीत</td></tr>'}</tbody>
     </table>
   `;
 }

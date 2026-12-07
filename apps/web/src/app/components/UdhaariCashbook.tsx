@@ -10,7 +10,7 @@ import {
   type UdhaariSummary
 } from '../engine.js';
 import {formatInr, parseRateStrict, parseRupeesStrict, safeId, todayIst, validCalendarDate} from '../money.js';
-import {buildReceiptQr, printHtmlA4} from '../reports.js';
+import {buildReceiptQr, exportCashbookCsv, printHtmlA4} from '../reports.js';
 
 interface UdhaariScreenProps {
   items: UdhaariSummary[];
@@ -415,7 +415,10 @@ export function CashbookScreen({portfolio, activeYm, hideAmounts, onCommit}: Cas
       </form>
 
       <div className="card stack">
-        <strong>Double-Entry Journal नोंदी ({portfolio.entries.length})</strong>
+        <div className="row" style={{justifyContent: 'space-between'}}>
+          <strong>Double-Entry Journal नोंदी ({portfolio.entries.length})</strong>
+          <button type="button" data-testid="cashbook-export-csv" onClick={() => exportCashbookCsv(portfolio, activeYm)}>कॅशबुक CSV</button>
+        </div>
         <div style={{overflowX: 'auto'}}>
           <table>
             <thead><tr><th>तारीख</th><th>ID</th><th>खाती व रक्कम</th><th>कृती</th></tr></thead>

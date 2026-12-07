@@ -210,6 +210,29 @@ test('React app: 6-digit PIN setup, loan, offline QR, CSV, udhaari conversion, f
   const dl=await dlPromise;
   assert.match(dl.suggestedFilename(),/\.vyaj$/);
 
+  // ९ब. Phase 08: Manual Vault प्रत + Vault Download + Cashbook/Audit CSV Export Hub.
+  await page.getByTestId('btn-vault-manual').click();
+  await page.getByTestId('critical-pin-modal').waitFor({state:'visible'});
+  await page.getByTestId('critical-pin-input').fill('123456');
+  await page.getByTestId('critical-pin-submit').click();
+  await page.getByTestId('vault-entries-list').waitFor({state:'visible'});
+
+  const vaultDlPromise=page.waitForEvent('download');
+  await page.getByTestId('vault-dl-manual').first().click();
+  await page.getByTestId('critical-pin-modal').waitFor({state:'visible'});
+  await page.getByTestId('critical-pin-input').fill('123456');
+  await page.getByTestId('critical-pin-submit').click();
+  const vaultDl=await vaultDlPromise;
+  assert.match(vaultDl.suggestedFilename(),/vyaj-vault-manual-.*\.vyaj$/);
+
+  const cbCsvPromise=page.waitForEvent('download');
+  await page.getByTestId('btn-csv-cashbook').click();
+  assert.match((await cbCsvPromise).suggestedFilename(),/vyaj-cashbook-.*\.csv$/);
+
+  const audCsvPromise=page.waitForEvent('download');
+  await page.getByTestId('btn-csv-audit').click();
+  assert.match((await audCsvPromise).suggestedFilename(),/vyaj-audit-log-.*\.csv$/);
+
   // १०. Menu overlay Back दाबून बंद करणे + Reload Persistence.
   await page.getByTestId('btn-menu').click();
   await page.getByTestId('overlay-menu').waitFor({state:'visible'});

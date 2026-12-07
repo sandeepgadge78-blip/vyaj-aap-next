@@ -49,7 +49,7 @@ import {RecoveryQueueScreen, SmartToolsScreen} from './components/SmartToolsAndR
 import {RecycleAndAuditScreen, SystemGuardianScreen} from './components/SystemGuardianAndRecycle';
 import {CalendarAndFyScreen, GuarantorExplorerScreen, SimulationSandboxScreen} from './components/BusinessEnhancements';
 import {CloudSyncAndDrivePanel} from './components/CloudSyncAndDrivePanel';
-import {buildMasterMonthlyA4Html, exportMonthlyCsv, printHtmlA4} from './reports';
+import {buildDetailedMasterA4Html, buildMasterMonthlyA4Html, exportMonthlyCsv, printHtmlA4} from './reports';
 
 const NAV_MARKER = 'vyaj-infinity-x-nav-v1';
 
@@ -471,6 +471,7 @@ export function App() {
                     <strong>{activeYm} महिना नियंत्रण व अहवाल</strong>
                     <div className="row">
                       <button type="button" data-testid="dash-master-pdf" onClick={() => printHtmlA4(buildMasterMonthlyA4Html(portfolio, prefs, activeYm))}>मास्टर PDF</button>
+                      <button type="button" data-testid="dash-detailed-pdf" onClick={() => printHtmlA4(buildDetailedMasterA4Html(portfolio, prefs, activeYm))}>विस्तृत PDF</button>
                       <button type="button" data-testid="dash-export-csv" onClick={() => exportMonthlyCsv(portfolio, activeYm)}>Excel / CSV</button>
                       {isFlagEnabled(prefs, 'monthActivity') && (
                         <button type="button" data-testid="dash-month-activity" onClick={() => dispatchNav({type: 'root', id: 'months'})}>मासिक नोंदी</button>
@@ -789,6 +790,8 @@ export function App() {
           {moreSubTab === 'backup' && (
             <BackupSettingsScreen
               runtime={runtime}
+              portfolio={portfolio}
+              activeYm={activeYm}
               prefs={prefs}
               onUpdatePrefs={setPrefs}
               onRequestCriticalPin={requestCriticalPin}

@@ -1,5 +1,5 @@
 # Compact Recovery Checkpoint
-Updated: 2026-12-07 17:55 IST
+Updated: 2026-12-07 18:08 IST
 
 ## Repo & Branches (`sandeepgadge78-blip/vyaj-aap-next`)
 - `main`: `4270c8d` (untouched initial commit)
@@ -9,9 +9,9 @@ Updated: 2026-12-07 17:55 IST
 - `phase06/web-app-foundation`: `ef2c5ee` (pushed)
 - `phase06/reports-qr-parity`: `54c442f` (pushed)
 - `phase06/complete-legacy-parity`: `edbb98f` (pushed)
-- `phase07/business-enhancements`: active branch adding Calendar/FY Ledger + A4 FY Statement PDF, Guarantor 360 Explorer, Zero-Write What-If Simulation Sandbox, Sync Conflict Resolver + Zero-Secret Drive Client Console + Plugin Registry, 25-row bounded pagination, and `defaultRate` / `autoCashbookLink` settings.
+- `phase07/business-enhancements`: `89a17a5` (pushed)
+- `phase08/reports-backup-oauth`: active branch completing Detailed Master A4 PDF, Cashbook/Audit CSV exporters, Retention Vault Snapshot Explorer (`listEntries`, `prepareDownload`, `prepareSchedule`, `prepareConfigureRetention`, `preparePruneMonth`), and GIS `drive.file` OAuth token + Drive prune controls.
 - Legacy reference `C:\Users\sande\.gemini\antigravity\scratch\vyaj-aap` at `f11696e`: strictly read-only, untouched.
 
 ## Next Pending Work
-1. Owner-approved merge of stacked branches (`phase01/legacy-audit` -> ... -> `phase06/complete-legacy-parity` -> `phase07/business-enhancements`) into `develop`.
-2. Phase 08–10: End-to-end live Google OAuth GIS popup / Firebase Spark Demo login flow, Capacitor Android native packaging (`apps/android`), and final release gate / QA sign-off.
+1. Phase 09–10: Intelligence/Guardian stress hardening, Capacitor Android native bridge/packaging (`apps/android`), and final release gate / owner-approved stacked merge into `develop`.

@@ -85,6 +85,73 @@ export function CloudSyncAndDrivePanel({
     }
   }
 
+  async function handleRequestGisToken() {
+    setErr(null); setStatus(null);
+    const cid = prefs.driveOAuthClientId.trim();
+    if (!cid) {
+      setErr('कृपया प्रथम Google OAuth Web Client ID प्रविष्ट करा.');
+      return;
+    }
+    try {
+      const gWin = window as unknown as {
+        google?: {
+          accounts?: {
+            oauth2?: {
+              initTokenClient: (cfg: {
+                client_id: string;
+                scope: string;
+                callback: (resp: {access_token?: string; error?: string}) => void;
+              }) => {requestAccessToken: (opts?: {prompt?: string}) => void};
+            };
+          };
+        };
+      };
+      if (!gWin.google?.accounts?.oauth2) {
+        await new Promise<void>((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = 'https://accounts.google.com/gsi/client';
+          s.async = true;
+          s.onload = () => resolve();
+          s.onerror = () => reject(new Error('GIS_LOAD_OFFLINE'));
+          document.head.appendChild(s);
+        });
+      }
+      const oauth2 = gWin.google?.accounts?.oauth2;
+      if (!oauth2) throw new Error('GIS_UNAVAILABLE');
+      const tc = oauth2.initTokenClient({
+        client_id: cid,
+        scope: 'https://www.googleapis.com/auth/drive.file',
+        callback: resp => {
+          if (resp.access_token) {
+            setDriveToken(resp.access_token);
+            setStatus('GIS drive.file Access Token प्राप्त झाले (फक्त या सत्रापुरते मेमरीमध्ये).');
+          } else {
+            setErr(resp.error ?? 'GIS OAuth रद्द किंवा अयशस्वी');
+          }
+        }
+      });
+      tc.requestAccessToken({prompt: 'consent'});
+    } catch (e) {
+      setErr(e instanceof Error ? `GIS उपलब्ध नाही (${e.message}) — मॅन्युअल Token वापरा किंवा ऑफलाइन Vault वापरा.` : 'GIS त्रुटी');
+    }
+  }
+
+  async function handleDrivePruneMonth() {
+    setErr(null); setStatus(null); setBusy(true);
+    try {
+      const useSecret = driveSecret.trim();
+      if (!/^[0-9a-f]{64}$/.test(useSecret)) throw new Error('Drive Prune पडताळणीसाठी ६४-hex Key आवश्यक आहे.');
+      const client = buildDriveClient();
+      const ym = currentYmIst();
+      const res = await client.pruneDriveMonth({month: ym, secret: useSecret});
+      setStatus(`${res.month} Drive Prune पूर्ण (Permanent सुरक्षित: ${res.keptPermanentId.slice(0, 10)}, काढले: ${res.deletedIds.length}).`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Drive Prune अयशस्वी');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleDriveUpload() {
     setErr(null); setStatus(null); setBusy(true);
     try {
@@ -190,8 +257,10 @@ export function CloudSyncAndDrivePanel({
           </div>
         </div>
         <div className="row">
+          <button type="button" data-testid="btn-gis-token" disabled={busy} onClick={handleRequestGisToken}>GIS OAuth Token मिळवा</button>
           <button type="button" disabled={busy} onClick={handleEnsureDriveFolders}>Drive फोल्डर्स तपासा</button>
           <button type="button" className="primary" disabled={busy} onClick={handleDriveUpload}>Encrypted .vyaj Drive वर अपलोड करा</button>
+          <button type="button" data-testid="btn-drive-prune" disabled={busy} onClick={handleDrivePruneMonth}>Drive महिना Prune</button>
         </div>
         {driveFiles.length > 0 && (
           <div className="info-box">

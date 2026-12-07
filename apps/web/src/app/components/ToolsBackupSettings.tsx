@@ -11,9 +11,11 @@ import {
   type AppPreferences,
   type FeatureFlagKey,
   type OperatingMode,
+  type PortfolioView,
   type UnlockedRuntime
 } from '../engine.js';
 import {currentYmIst, formatInr, parseRateStrict, parseRupeesStrict, shiftIsoDate, todayIst} from '../money.js';
+import {buildDetailedMasterA4Html, exportAuditCsv, exportCashbookCsv, exportMonthlyCsv, printHtmlA4} from '../reports.js';
 
 export function ToolsScreen({hideAmounts}: {hideAmounts: boolean}) {
   const [pStr, setPStr] = useState('50000');
@@ -150,6 +152,8 @@ export function ToolsScreen({hideAmounts}: {hideAmounts: boolean}) {
 
 interface BackupSettingsProps {
   runtime: UnlockedRuntime;
+  portfolio?: PortfolioView | null;
+  activeYm?: string;
   prefs: AppPreferences;
   onUpdatePrefs: (next: AppPreferences) => void;
   onRequestCriticalPin: (title: string) => Promise<string | null>;
@@ -159,6 +163,8 @@ interface BackupSettingsProps {
 
 export function BackupSettingsScreen({
   runtime,
+  portfolio = null,
+  activeYm = currentYmIst(),
   prefs,
   onUpdatePrefs,
   onRequestCriticalPin,
@@ -167,6 +173,8 @@ export function BackupSettingsScreen({
 }: BackupSettingsProps) {
   const [secret, setSecret] = useState('');
   const [vaultInfo, setVaultInfo] = useState<Awaited<ReturnType<typeof runtime.handle.backup.vault.status>> | null>(null);
+  const [vaultEntries, setVaultEntries] = useState<Awaited<ReturnType<typeof runtime.handle.backup.vault.listEntries>>>([]);
+  const [autoScheduleActive, setAutoScheduleActive] = useState(false);
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [legacyPass, setLegacyPass] = useState('');
   const [migrationReport, setMigrationReport] = useState<string | null>(null);
@@ -175,7 +183,12 @@ export function BackupSettingsScreen({
 
   async function refreshVault() {
     try {
-      setVaultInfo(await runtime.handle.backup.vault.status());
+      const [st, entries] = await Promise.all([
+        runtime.handle.backup.vault.status(),
+        runtime.handle.backup.vault.listEntries()
+      ]);
+      setVaultInfo(st);
+      setVaultEntries(entries);
     } catch {
       // ignore if closed
     }
@@ -240,6 +253,82 @@ export function BackupSettingsScreen({
       setStatusMsg(`${res.month} कायमस्वरूपी प्रत पडताळून जतन झाली.`);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : 'Monthly permanent अयशस्वी');
+    }
+  }
+
+  async function handleStartAutoSchedule() {
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      const useSecret = secret.trim();
+      if (!/^[0-9a-f]{64}$/.test(useSecret)) throw new Error('५-तास ऑटो बॅकअपसाठी ६४-hex Recovery Key टाका.');
+      const plan = await runtime.handle.backup.vault.prepareSchedule(useSecret, err => {
+        setErrMsg(`Auto-Vault त्रुटी: ${err.message}`);
+      });
+      const pin = await onRequestCriticalPin('५-तास Auto-Vault वेळापत्रक सुरू करण्यासाठी PIN टाका');
+      if (!pin) return;
+      const permit = await runtime.authorizeCritical('export', plan.digest, pin);
+      const res = await plan.start(permit);
+      setAutoScheduleActive(true);
+      await refreshVault();
+      setStatusMsg(`५-तास Auto-Vault सुरू (${res.status})!`);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Auto-Vault सुरू अयशस्वी');
+    }
+  }
+
+  async function handleToggleHalfMonthly() {
+    if (!vaultInfo) return;
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      const useSecret = secret.trim();
+      if (!/^[0-9a-f]{64}$/.test(useSecret)) throw new Error('Half-Monthly नियम बदलण्यासाठी ६४-hex Key टाका.');
+      const nextVal = !vaultInfo.halfMonthlyEnabled;
+      const plan = await runtime.handle.backup.vault.prepareConfigureRetention(useSecret, {halfMonthlyEnabled: nextVal});
+      const pin = await onRequestCriticalPin(`Half-Monthly (१५ तारीख) चेकपॉइंट ${nextVal ? 'सुरू' : 'बंद'} करण्यासाठी PIN टाका`);
+      if (!pin) return;
+      const permit = await runtime.authorizeCritical('export', plan.digest, pin);
+      await plan.apply(permit);
+      await refreshVault();
+      setStatusMsg(`Half-Monthly चेकपॉइंट ${nextVal ? 'सुरू' : 'बंद'} केला.`);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Retention बदल अयशस्वी');
+    }
+  }
+
+  async function handlePruneMonth() {
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      const useSecret = secret.trim();
+      if (!/^[0-9a-f]{64}$/.test(useSecret)) throw new Error('Prune साठी ६४-hex Key टाका.');
+      const plan = await runtime.handle.backup.vault.preparePruneMonth(useSecret, activeYm);
+      const pin = await onRequestCriticalPin(`${activeYm} मधील जुन्या तात्पुरत्या प्रती सुरक्षित साफ करण्यासाठी PIN टाका`);
+      if (!pin) return;
+      const permit = await runtime.authorizeCritical('month-close', plan.digest, pin);
+      const res = await plan.prune(permit);
+      await refreshVault();
+      setStatusMsg(`${res.month} मधील ${res.deletedTimes.length} जुन्या तात्पुरत्या प्रती काढल्या (कायमची प्रत सुरक्षित).`);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Prune अयशस्वी (प्रथम Monthly Final प्रत जतन करा)');
+    }
+  }
+
+  async function handleDownloadVaultEntry(time: number, label: string) {
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      const plan = await runtime.handle.backup.vault.prepareDownload(time);
+      const pin = await onRequestCriticalPin(`Vault प्रत (${label}) डाउनलोड करण्यासाठी PIN टाका`);
+      if (!pin) return;
+      const permit = await runtime.authorizeCritical('export', plan.digest, pin);
+      const blob = plan.download(permit);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `vyaj-vault-${label}.vyaj`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusMsg(`Vault प्रत डाउनलोड झाली: vyaj-vault-${label}.vyaj`);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Vault डाउनलोड अयशस्वी');
     }
   }
 
@@ -339,13 +428,40 @@ export function BackupSettingsScreen({
         </div>
         <div className="row">
           <button type="button" className="primary" data-testid="btn-export-vyaj" onClick={handleExport}>.vyaj फाइल Export</button>
-          <button type="button" onClick={() => handleSaveVaultTier('manual')}>Manual Vault प्रत</button>
+          <button type="button" data-testid="btn-vault-manual" onClick={() => handleSaveVaultTier('manual')}>Manual Vault प्रत</button>
           <button type="button" onClick={() => handleSaveVaultTier('emergency')}>Emergency Vault प्रत</button>
           <button type="button" onClick={handleFinalizeMonth}>मासिक कायमस्वरूपी (Monthly Final)</button>
+          <button type="button" data-testid="btn-vault-prune" onClick={handlePruneMonth}>{activeYm} जुन्या प्रती Prune</button>
+        </div>
+        <div className="row">
+          {!autoScheduleActive ? (
+            <button type="button" data-testid="btn-vault-schedule" onClick={handleStartAutoSchedule}>५-तास Auto-Vault सुरू करा</button>
+          ) : (
+            <button type="button" onClick={() => {runtime.handle.backup.vault.stop(); setAutoScheduleActive(false);}}>Auto-Vault थांबवा</button>
+          )}
+          {vaultInfo && (
+            <button type="button" data-testid="btn-half-monthly-toggle" onClick={handleToggleHalfMonthly}>
+              १५-तारीख Half-Monthly: {vaultInfo.halfMonthlyEnabled ? 'चालू ✓' : 'बंद'}
+            </button>
+          )}
         </div>
         {vaultInfo && (
-          <div style={{fontSize: '0.85rem', color: 'var(--muted)'}}>
+          <div style={{fontSize: '0.85rem', color: 'var(--muted)'}} data-testid="vault-status-summary">
             Vault प्रती: एकूण {vaultInfo.counts.total ?? 0} (Latest: {vaultInfo.counts.latest ?? 0}, Permanent: {Object.keys(vaultInfo.permanentMonths).length}, Half-Monthly: {Object.keys(vaultInfo.halfMonthlyMonths).length})
+          </div>
+        )}
+        {vaultEntries.length > 0 && (
+          <div className="stack" data-testid="vault-entries-list" style={{maxHeight: 200, overflowY: 'auto'}}>
+            {vaultEntries.slice(0, 10).map(v => (
+              <div key={v.time} className="list-item">
+                <span>
+                  <strong>{v.tier}</strong> · {v.month} · {v.businessDate} · <code>{v.fingerprint.slice(0, 10)}</code>
+                </span>
+                <button type="button" data-testid={`vault-dl-${v.tier}`} onClick={() => handleDownloadVaultEntry(v.time, `${v.tier}-${v.businessDate}`)}>
+                  डाउनलोड (.vyaj)
+                </button>
+              </div>
+            ))}
           </div>
         )}
         <div className="row">
@@ -353,6 +469,18 @@ export function BackupSettingsScreen({
           <button type="button" className="danger" onClick={handleRestore}>निवडलेली .vyaj फाइल Restore करा</button>
         </div>
       </div>
+
+      {portfolio && (
+        <div className="card stack" data-testid="export-reports-hub">
+          <strong>संपूर्ण अहवाल व CSV Export केंद्र ({activeYm})</strong>
+          <div className="row">
+            <button type="button" data-testid="btn-detailed-master-pdf" onClick={() => printHtmlA4(buildDetailedMasterA4Html(portfolio, prefs, activeYm))}>विस्तृत पोर्टफोलिओ PDF</button>
+            <button type="button" data-testid="btn-csv-master" onClick={() => exportMonthlyCsv(portfolio, activeYm)}>मास्टर + उधारी CSV</button>
+            <button type="button" data-testid="btn-csv-cashbook" onClick={() => exportCashbookCsv(portfolio, activeYm)}>कॅशबुक जर्नल CSV</button>
+            <button type="button" data-testid="btn-csv-audit" onClick={() => exportAuditCsv(portfolio, activeYm)}>ऑडिट लॉग CSV</button>
+          </div>
+        </div>
+      )}
 
       <div className="card stack">
         <strong>Legacy Backup Migration Dry-Run (`vyaj-aap` JSON / `.enc.json`)</strong>
