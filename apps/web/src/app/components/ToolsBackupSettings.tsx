@@ -1,0 +1,343 @@
+import {useEffect, useState, type ChangeEvent} from 'react';
+import {simpleInterest} from '@vyaj/finance/core.js';
+import {emi, type EmiRow} from '@vyaj/finance/calculators.js';
+import {createBackupRecoveryKey, deriveRestoreLedgerKey} from '@vyaj/backup/browser-archive.mjs';
+import {decryptLegacyBackupEnvelope, planLegacyMigration} from '@vyaj/data/legacy-migration.mjs';
+import {
+  ALWAYS_ON_GUARDS,
+  isFlagEnabled,
+  saveRestoredLedgerKey,
+  type AppPreferences,
+  type FeatureFlagKey,
+  type OperatingMode,
+  type UnlockedRuntime
+} from '../engine.js';
+import {currentYmIst, formatInr, parseRateStrict, parseRupeesStrict} from '../money.js';
+
+export function ToolsScreen({hideAmounts}: {hideAmounts: boolean}) {
+  const [pStr, setPStr] = useState('50000');
+  const [rStr, setRStr] = useState('2');
+  const [period, setPeriod] = useState<'monthly' | 'daily' | 'yearly'>('monthly');
+  const [countStr, setCountStr] = useState('1');
+  const [emiPrin, setEmiPrin] = useState('100000');
+  const [emiRate, setEmiRate] = useState('2');
+  const [emiMonths, setEmiMonths] = useState('12');
+  const [emiMethod, setEmiMethod] = useState<'reducing' | 'flat'>('reducing');
+
+  let intOut: {value: bigint} | {error: string};
+  try {
+    const p = parseRupeesStrict(pStr);
+    const r = parseRateStrict(rStr);
+    const c = Number(countStr);
+    if (!Number.isInteger(c) || c < 0 || c > 110000) throw new RangeError('वैध संख्या टाका');
+    intOut = {value: simpleInterest(p, r, period, c)};
+  } catch (e) {
+    intOut = {error: e instanceof Error ? e.message : 'अवैध माहिती'};
+  }
+
+  let emiOut: ReturnType<typeof emi> | {error: string};
+  try {
+    const p = parseRupeesStrict(emiPrin);
+    const r = parseRateStrict(emiRate);
+    const m = Number(emiMonths);
+    emiOut = emi(p, r, m, emiMethod);
+  } catch (e) {
+    emiOut = {error: e instanceof Error ? e.message : 'अवैध माहिती'};
+  }
+
+  return (
+    <div className="stack" data-testid="tools-screen">
+      <div className="card stack">
+        <strong>अचूक BigInt व्याज अंदाज (Interest Preview)</strong>
+        <div className="form-grid">
+          <div className="field"><label>मुद्दल (₹)</label><input data-testid="calc-prin" value={pStr} onChange={e => setPStr(e.target.value)} /></div>
+          <div className="field"><label>दर (%)</label><input data-testid="calc-rate" value={rStr} onChange={e => setRStr(e.target.value)} /></div>
+          <div className="field">
+            <label>कालावधी प्रकार</label>
+            <select value={period} onChange={e => setPeriod(e.target.value as 'monthly' | 'daily' | 'yearly')}>
+              <option value="monthly">मासिक (महिने)</option>
+              <option value="daily">दैनिक (दिवस)</option>
+              <option value="yearly">वार्षिक Actual/365 (दिवस)</option>
+            </select>
+          </div>
+          <div className="field"><label>{period === 'monthly' ? 'महिने' : 'दिवस'}</label><input value={countStr} onChange={e => setCountStr(e.target.value)} /></div>
+        </div>
+        {'value' in intOut ? (
+          <div className="info-box" data-testid="calc-int-result">
+            अपेक्षित व्याज: <strong>{formatInr(intOut.value, hideAmounts)}</strong>
+          </div>
+        ) : (
+          <div className="error-box">{intOut.error}</div>
+        )}
+      </div>
+
+      <div className="card stack">
+        <strong>अचूक BigInt EMI कॅल्क्युलेटर</strong>
+        <div className="form-grid">
+          <div className="field"><label>कर्ज रक्कम (₹)</label><input value={emiPrin} onChange={e => setEmiPrin(e.target.value)} /></div>
+          <div className="field"><label>मासिक दर (%)</label><input value={emiRate} onChange={e => setEmiRate(e.target.value)} /></div>
+          <div className="field"><label>महिने (1–360)</label><input value={emiMonths} onChange={e => setEmiMonths(e.target.value)} /></div>
+          <div className="field">
+            <label>पद्धत</label>
+            <select value={emiMethod} onChange={e => setEmiMethod(e.target.value as 'reducing' | 'flat')}>
+              <option value="reducing">Reducing</option>
+              <option value="flat">Flat</option>
+            </select>
+          </div>
+        </div>
+        {'schedule' in emiOut ? (
+          <div className="stack">
+            <div className="info-box" data-testid="calc-emi-result">
+              मासिक EMI: <strong>{formatInr(emiOut.nominal, hideAmounts)}</strong> · एकूण व्याज: {formatInr(emiOut.totalInterest, hideAmounts)} · एकूण परतफेड: {formatInr(emiOut.totalPayable, hideAmounts)}
+            </div>
+            <div style={{maxHeight: 220, overflowY: 'auto'}}>
+              <table>
+                <thead><tr><th>महिना</th><th>हप्ता</th><th>मुद्दल</th><th>व्याज</th><th>बाकी</th></tr></thead>
+                <tbody>
+                  {emiOut.schedule.slice(0, 24).map((r: EmiRow) => (
+                    <tr key={r.month}>
+                      <td>{r.month}</td>
+                      <td>{formatInr(r.payment, hideAmounts)}</td>
+                      <td>{formatInr(r.principal, hideAmounts)}</td>
+                      <td>{formatInr(r.interest, hideAmounts)}</td>
+                      <td>{formatInr(r.balance, hideAmounts)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="error-box">{emiOut.error}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface BackupSettingsProps {
+  runtime: UnlockedRuntime;
+  prefs: AppPreferences;
+  onUpdatePrefs: (next: AppPreferences) => void;
+  onRequestCriticalPin: (title: string) => Promise<string | null>;
+  onLockNow: () => void;
+  onReloadLedger: () => Promise<void>;
+}
+
+export function BackupSettingsScreen({
+  runtime,
+  prefs,
+  onUpdatePrefs,
+  onRequestCriticalPin,
+  onLockNow,
+  onReloadLedger
+}: BackupSettingsProps) {
+  const [secret, setSecret] = useState('');
+  const [vaultInfo, setVaultInfo] = useState<Awaited<ReturnType<typeof runtime.handle.backup.vault.status>> | null>(null);
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [legacyPass, setLegacyPass] = useState('');
+  const [migrationReport, setMigrationReport] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  async function refreshVault() {
+    try {
+      setVaultInfo(await runtime.handle.backup.vault.status());
+    } catch {
+      // ignore if closed
+    }
+  }
+
+  useEffect(() => {
+    void refreshVault();
+  }, []);
+
+  async function handleExport() {
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      const useSecret = secret.trim() || createBackupRecoveryKey();
+      if (!secret.trim()) setSecret(useSecret);
+      const plan = await runtime.handle.backup.prepareExport(useSecret);
+      const pin = await onRequestCriticalPin('Encrypted .vyaj बॅकअप Export साठी PIN टाका');
+      if (!pin) return;
+      const permit = await runtime.authorizeCritical('export', plan.digest, pin);
+      const blob = plan.download(permit);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `vyaj-backup-${currentYmIst()}.vyaj`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusMsg(`Encrypted बॅकअप डाउनलोड झाला (${plan.summary.confirmedEvents} events). Recovery Key जपून ठेवा!`);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Export अयशस्वी');
+    }
+  }
+
+  async function handleSaveVaultTier(tier: 'manual' | 'emergency') {
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      const useSecret = secret.trim();
+      if (!/^[0-9a-f]{64}$/.test(useSecret)) throw new Error('कृपया ६४-hex Recovery Key टाका (किंवा Generate दाबा).');
+      const plan = await runtime.handle.backup.vault.prepareSaveCopy(useSecret, tier);
+      const pin = await onRequestCriticalPin(`${tier === 'emergency' ? 'Emergency' : 'Manual'} Local Vault प्रतीसाठी PIN टाका`);
+      if (!pin) return;
+      const permit = await runtime.authorizeCritical('export', plan.digest, pin);
+      const saved = await plan.save(permit);
+      await refreshVault();
+      setStatusMsg(`${tier} प्रत Local Vault मध्ये जतन झाली (${saved.businessDate}).`);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Vault save अयशस्वी');
+    }
+  }
+
+  async function handleFinalizeMonth() {
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      const useSecret = secret.trim();
+      if (!/^[0-9a-f]{64}$/.test(useSecret)) throw new Error('कृपया ६४-hex Recovery Key टाका.');
+      const ym = currentYmIst();
+      const plan = await runtime.handle.backup.vault.prepareMonthlyFinal(useSecret, ym, {pruneRedundant: false});
+      const pin = await onRequestCriticalPin(`${ym} कायमस्वरूपी मासिक प्रतीसाठी PIN टाका`);
+      if (!pin) return;
+      const permit = await runtime.authorizeCritical('month-close', plan.digest, pin);
+      const res = await plan.finalize(permit);
+      await refreshVault();
+      setStatusMsg(`${res.month} कायमस्वरूपी प्रत पडताळून जतन झाली.`);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Monthly permanent अयशस्वी');
+    }
+  }
+
+  async function handleRestore() {
+    setErrMsg(null); setStatusMsg(null);
+    try {
+      if (!restoreFile) throw new Error('प्रथम .vyaj बॅकअप फाइल निवडा.');
+      const useSecret = secret.trim();
+      if (!/^[0-9a-f]{64}$/.test(useSecret)) throw new Error('Restore साठी ६४-hex Recovery Key टाका.');
+      const derivedKey = await deriveRestoreLedgerKey(restoreFile, useSecret, runtime.owner, 'ledger');
+      await saveRestoredLedgerKey(derivedKey, runtime.owner);
+      const preview = await runtime.handle.backup.previewRestore(restoreFile, useSecret);
+      const pin = await onRequestCriticalPin(`Restore लागू करण्यासाठी PIN टाका (${preview.summary.confirmedEvents} events)`);
+      if (!pin) return;
+      const permit = await runtime.authorizeCritical('restore', preview.digest, pin);
+      await preview.apply(permit);
+      await onReloadLedger();
+      setStatusMsg('बॅकअप यशस्वीरीत्या Restore झाला!');
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Restore अयशस्वी');
+    }
+  }
+
+  async function handleLegacyDryRun(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrMsg(null); setMigrationReport(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const image = parsed.v === 16 || parsed.v === 12
+        ? (await decryptLegacyBackupEnvelope(parsed, legacyPass)).payload
+        : parsed;
+      const plan = await planLegacyMigration(image);
+      setMigrationReport(
+        `Dry-Run ${plan.ok ? 'PASS' : 'FAIL'} · Borrowers: ${plan.summary.borrowers} · Udhaari: ${plan.summary.udhaari} · Cashbook: ${plan.summary.cashbookEntries} · Warnings: ${plan.warnings.length} · Errors: ${plan.errors.length}`
+      );
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Legacy Migration Dry-Run अयशस्वी');
+    }
+  }
+
+  const flagList: [FeatureFlagKey, string][] = [
+    ['udhaari', 'उधारी व्यवस्थापन'],
+    ['cashbook', 'कॅशबुक'],
+    ['bankingV16Controls', 'V16 मुद्दल/दर/वॉलेट नियंत्रण'],
+    ['interestPreview', 'व्याज अंदाज'],
+    ['emiCalculator', 'EMI कॅल्क्युलेटर'],
+    ['analyticsCharts', 'Analytics व Risk'],
+    ['systemGuardian', 'System Guardian'],
+    ['timeMachine', 'Time Machine']
+  ];
+
+  return (
+    <div className="stack" data-testid="settings-screen">
+      {errMsg && <div className="error-box">{errMsg}</div>}
+      {statusMsg && <div className="info-box">{statusMsg}</div>}
+
+      <div className="card stack">
+        <strong>Encrypted Backup & Local Retention Vault (VYAJBKP1)</strong>
+        <div className="field">
+          <label>६४-Hex Recovery Key (Browser मध्ये जतन होत नाही — सुरक्षित लिहून ठेवा)</label>
+          <div className="row">
+            <input data-testid="backup-secret" value={secret} onChange={e => setSecret(e.target.value)} placeholder="64 hex characters..." />
+            <button type="button" onClick={() => setSecret(createBackupRecoveryKey())}>नवीन Key तयार करा</button>
+          </div>
+        </div>
+        <div className="row">
+          <button type="button" className="primary" data-testid="btn-export-vyaj" onClick={handleExport}>.vyaj फाइल Export</button>
+          <button type="button" onClick={() => handleSaveVaultTier('manual')}>Manual Vault प्रत</button>
+          <button type="button" onClick={() => handleSaveVaultTier('emergency')}>Emergency Vault प्रत</button>
+          <button type="button" onClick={handleFinalizeMonth}>मासिक कायमस्वरूपी (Monthly Final)</button>
+        </div>
+        {vaultInfo && (
+          <div style={{fontSize: '0.85rem', color: 'var(--muted)'}}>
+            Vault प्रती: एकूण {vaultInfo.counts.total ?? 0} (Latest: {vaultInfo.counts.latest ?? 0}, Permanent: {Object.keys(vaultInfo.permanentMonths).length}, Half-Monthly: {Object.keys(vaultInfo.halfMonthlyMonths).length})
+          </div>
+        )}
+        <div className="row">
+          <input type="file" accept=".vyaj,application/octet-stream" onChange={e => setRestoreFile(e.target.files?.[0] ?? null)} />
+          <button type="button" className="danger" onClick={handleRestore}>निवडलेली .vyaj फाइल Restore करा</button>
+        </div>
+      </div>
+
+      <div className="card stack">
+        <strong>Legacy Backup Migration Dry-Run (`vyaj-aap` JSON / `.enc.json`)</strong>
+        <div className="form-grid">
+          <div className="field"><label>जुना .enc.json पासवर्ड (असल्यास)</label><input type="password" value={legacyPass} onChange={e => setLegacyPass(e.target.value)} /></div>
+          <div className="field"><label>जुनी JSON / .enc.json फाइल तपासा (फक्त Dry-Run)</label><input type="file" accept=".json" onChange={handleLegacyDryRun} /></div>
+        </div>
+        {migrationReport && <div className="info-box">{migrationReport}</div>}
+      </div>
+
+      <div className="card stack">
+        <div className="row" style={{justifyContent: 'space-between'}}>
+          <strong>Operating Mode, Theme व सुरक्षा</strong>
+          <div className="row">
+            <button type="button" onClick={() => onUpdatePrefs({...prefs, theme: prefs.theme === 'dark' ? 'light' : 'dark'})}>
+              Theme: {prefs.theme === 'dark' ? 'Dark' : 'Light'}
+            </button>
+            <button type="button" className="danger" data-testid="btn-lock-now" onClick={onLockNow}>लगेच Lock करा</button>
+          </div>
+        </div>
+        <div className="row">
+          {(['simple', 'pro', 'enterprise360'] as OperatingMode[]).map(m => (
+            <button
+              key={m}
+              type="button"
+              className={prefs.mode === m ? 'active' : ''}
+              onClick={() => onUpdatePrefs({...prefs, mode: m, flagOverrides: {}})}
+            >
+              {m === 'simple' ? 'Simple' : m === 'pro' ? 'Pro' : 'Ultra 360'}
+            </button>
+          ))}
+        </div>
+        <div className="form-grid">
+          {flagList.map(([k, label]) => (
+            <label key={k} className="row" style={{cursor: 'pointer'}}>
+              <input
+                type="checkbox"
+                style={{width: 'auto'}}
+                checked={isFlagEnabled(prefs, k)}
+                onChange={e => onUpdatePrefs({...prefs, flagOverrides: {...prefs.flagOverrides, [k]: e.target.checked}})}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+        <div style={{fontSize: '0.82rem', color: 'var(--muted)'}}>
+          कायमस्वरूपी सुरक्षा नियम (बंद करता येत नाहीत): {ALWAYS_ON_GUARDS.join(', ')}
+        </div>
+      </div>
+    </div>
+  );
+}

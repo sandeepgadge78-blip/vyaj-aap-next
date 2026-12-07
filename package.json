@@ -3,8 +3,28 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:finance": "tsc -p tsconfig.finance.json",
+    "build:web": "tsc -p tsconfig.finance.json && vite build",
+    "dev": "tsc -p tsconfig.finance.json && vite",
     "lint": "eslint packages tests",
+    "test:data": "node --test tests/data/*.test.mjs",
     "test:finance": "node --test tests/finance/*.test.mjs",
-    "test:data": "node --test tests/data/*.test.mjs"
+    "typecheck:web": "tsc -p tsconfig.web.json --noEmit"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "6.0.0",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "eslint": "10.16.0",
+    "firebase": "13.4.0",
+    "playwright-core": "1.65.2",
+    "typescript": "5.8.3",
+    "vite": "8.4.1"
   }
 }

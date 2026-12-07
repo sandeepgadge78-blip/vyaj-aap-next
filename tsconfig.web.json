@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@vyaj/finance/*": ["packages/financial-core/src/*"],
+      "@vyaj/data/*": ["packages/data/src/*"],
+      "@vyaj/security/*": ["packages/security/src/*"],
+      "@vyaj/backup/*": ["packages/backup/src/*"]
+    },
+    "types": ["node"]
+  },
+  "include": ["apps/web/src/app/**/*.ts", "apps/web/src/app/**/*.tsx", "apps/web/src/navigation/**/*.ts", "packages/financial-core/src/**/*.ts"]
+}
