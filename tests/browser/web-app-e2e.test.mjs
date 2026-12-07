@@ -147,11 +147,12 @@ test('React app: 6-digit PIN setup, loan, offline QR, CSV, udhaari conversion, f
 
   await page.getByTestId('subtab-guardian').click();
   await page.getByTestId('guardian-screen').waitFor({state:'visible'});
+  await page.getByTestId('guardian-anomalies').waitFor({state:'visible'});
   await page.getByTestId('tab-guardian-tm').click();
   await page.getByTestId('tm-summary').waitFor({state:'visible'});
   await page.getByTestId('tab-guardian-selftest').click();
   const selfTexts=await page.getByTestId('selftest-row').allTextContents();
-  assert.ok(selfTexts.length>=5&&selfTexts.every(t=>t.includes('PASS')),`Unexpected selfTest rows: ${selfTexts.join('; ')}`);
+  assert.ok(selfTexts.length>=6&&selfTexts.every(t=>t.includes('PASS')),`Unexpected selfTest rows: ${selfTexts.join('; ')}`);
 
   // ७ड. Customer Soft-Delete -> Recycle Bin -> Restore -> Audit Log.
   await page.getByTestId('bottom-home').click();

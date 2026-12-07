@@ -1,6 +1,6 @@
 export default [
   {
-    files: ['packages/**/*.mjs', 'tests/**/*.mjs'],
+    files: ['packages/**/*.mjs', 'tests/**/*.mjs', 'scripts/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',

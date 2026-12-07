@@ -1,0 +1,24 @@
+name: CI Verification (Checks Only — No Deploy)
+
+on:
+  pull_request:
+  push:
+    branches: ['phase**', 'develop']
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run verify:all
+      - run: node --test tests/data/journaled-financial-service.test.mjs
+      - run: npx playwright-core install chromium
+      - run: |
+          for f in tests/browser/*.test.mjs; do
+            node --test "$f" || exit 1
+          done

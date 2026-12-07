@@ -21,5 +21,5 @@
     },
     "types": ["node"]
   },
-  "include": ["apps/web/src/app/**/*.ts", "apps/web/src/app/**/*.tsx", "apps/web/src/navigation/**/*.ts", "packages/financial-core/src/**/*.ts"]
+  "include": ["apps/web/src/app/**/*.ts", "apps/web/src/app/**/*.tsx", "apps/web/src/navigation/**/*.ts", "apps/android/src/**/*.ts", "packages/financial-core/src/**/*.ts"]
 }

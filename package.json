@@ -9,7 +9,9 @@
     "lint": "eslint packages tests",
     "test:data": "node --test tests/data/*.test.mjs",
     "test:finance": "node --test tests/finance/*.test.mjs",
-    "typecheck:web": "tsc -p tsconfig.web.json --noEmit"
+    "typecheck:web": "tsc -p tsconfig.web.json --noEmit",
+    "verify:arch": "node scripts/verify-architecture.mjs",
+    "verify:all": "node scripts/run-release-gate.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

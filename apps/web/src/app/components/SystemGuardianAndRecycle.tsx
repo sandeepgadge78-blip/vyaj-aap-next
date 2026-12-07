@@ -20,6 +20,7 @@ import {
 import {formatInr, todayIst} from '../money.js';
 import {buildQrMatrix, buildSafeUpiUri} from '../qrOffline';
 import {buildMonthlyCsvContent} from '../reports';
+import {detectPlatformCapabilities} from '../platformBridge';
 
 export function SystemGuardianScreen({
   rawLog,
@@ -96,6 +97,33 @@ export function SystemGuardianScreen({
       ok: ledgerImbalance === 0n,
       detail: ledgerImbalance === 0n ? 'तफावत ०.००' : `तफावत ${ledgerImbalance.toString()}`
     });
+    try {
+      const stressLedger = new UnifiedLedger();
+      const t0 = performance.now();
+      const stressBatch = [];
+      for (let idx = 1; idx <= 50; idx++) {
+        stressBatch.push({
+          id: `st_${idx}`,
+          date: '2026-01-05',
+          kind: 'open-loan' as const,
+          loan: `ST_${idx}`,
+          principal: 100000n,
+          terms: {rate: 20000n, period: 'monthly' as const, method: 'reducing' as const, flatBase: null, fixedMonthly: null},
+          medium: 'cash' as const,
+          compoundEnabled: false
+        });
+      }
+      stressLedger.commit(stressBatch, 0n);
+      const restored = UnifiedLedger.restore(stressLedger.snapshot());
+      const ms = Math.round(performance.now() - t0);
+      res.push({
+        name: '6. ताण चाचणी (५०-खाते Ledger Commit व Replay)',
+        ok: restored.reconcile().ok && ms < 2000,
+        detail: `${ms}ms`
+      });
+    } catch (e) {
+      res.push({name: '6. ताण चाचणी', ok: false, detail: String(e)});
+    }
     setSelfTestResults(res);
   }
 
@@ -110,17 +138,34 @@ export function SystemGuardianScreen({
         <button type="button" className={tab === 'sysInfo' ? 'active' : ''} onClick={() => setTab('sysInfo')}>६. System Info</button>
       </div>
 
-      {tab === 'audit' && (
-        <div className="card stack">
-          <strong>आर्थिक ऑडिट व ताळेबंद तपासणी</strong>
-          <div className={ledgerImbalance === 0n ? 'ok-box' : 'error-box'}>
-            Double-Entry ताळेबंद तफावत: <strong>{formatInr(ledgerImbalance, hideAmounts)}</strong> · एकूण जर्नल नोंदी: {portfolio.entries.length}
+      {tab === 'audit' && (() => {
+        const activeLoans = portfolio.loans.filter(l => !l.meta.closed);
+        const unassessed = activeLoans.filter(l => !l.assessed).length;
+        const noMobile = activeLoans.filter(l => !l.meta.mobile.trim()).length;
+        const expiredProms = activeLoans.reduce(
+          (sum, l) => sum + l.meta.promises.filter(p => p.status === 'pending' && p.date < todayIst()).length,
+          0
+        );
+        return (
+          <div className="card stack">
+            <strong>आर्थिक ऑडिट व विसंगती (Anomaly) तपासणी</strong>
+            <div className={ledgerImbalance === 0n ? 'ok-box' : 'error-box'}>
+              Double-Entry ताळेबंद तफावत: <strong>{formatInr(ledgerImbalance, hideAmounts)}</strong> · एकूण जर्नल नोंदी: {portfolio.entries.length}
+            </div>
+            <div className="info-box">
+              एकूण इव्हेंट: {rawLog.length} · Revision #{portfolio.revision.toString()} · सक्रिय खाती: {activeLoans.length} · सॉफ्ट-डिलीट खाती: {portfolio.deletedLoans.length}
+            </div>
+            <div className="grid" data-testid="guardian-anomalies">
+              <div className="info-box" style={{padding: 8}}>{activeYm} व्याज बाकी आकारणी: <strong>{unassessed} खाती</strong></div>
+              <div className="info-box" style={{padding: 8}}>थकीत वायदे: <strong>{expiredProms}</strong></div>
+              <div className="info-box" style={{padding: 8}}>मोबाईल क्रमांक नसलेले: <strong>{noMobile} खाती</strong></div>
+              <div className={portfolio.netLiquid < 0n ? 'error-box' : 'ok-box'} style={{padding: 8}}>
+                तरल रोकड स्थिती: <strong>{portfolio.netLiquid < 0n ? 'उणे (Negative!)' : 'सकारात्मक ✓'}</strong>
+              </div>
+            </div>
           </div>
-          <div className="info-box">
-            एकूण इव्हेंट: {rawLog.length} · Revision #{portfolio.revision.toString()} · सक्रिय खाती: {portfolio.loans.filter(l => !l.meta.closed).length} · सॉफ्ट-डिलीट खाती: {portfolio.deletedLoans.length}
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {tab === 'timeMachine' && (
         <div className="card stack">
@@ -201,20 +246,26 @@ export function SystemGuardianScreen({
         </div>
       )}
 
-      {tab === 'sysInfo' && (
-        <div className="card stack">
-          <strong>System Info व सुरक्षा गार्ड्स</strong>
-          <div className="info-box">
-            Revision: #{portfolio.revision.toString()} · Anchor: <code>{portfolio.anchor.slice(0, 14)}</code> · Mode: {prefs.mode}
+      {tab === 'sysInfo' && (() => {
+        const cap = detectPlatformCapabilities();
+        return (
+          <div className="card stack">
+            <strong>System Info, Platform Bridge व सुरक्षा गार्ड्स</strong>
+            <div className="info-box">
+              Runtime: <strong>{cap.runtime}</strong> · Biometric: {cap.biometricAvailable ? 'सपोर्ट उपलब्ध ✓' : 'PIN Only'} · Android Keystore/SQLite: {cap.keystoreAvailable ? 'सक्रिय' : 'Web AES-GCM IDB'}
+            </div>
+            <div className="info-box">
+              Revision: #{portfolio.revision.toString()} · Anchor: <code>{portfolio.anchor.slice(0, 14)}</code> · Mode: {prefs.mode}
+            </div>
+            <div style={{fontSize: 12, color: 'var(--muted)'}}>
+              सक्रिय सुरक्षा गार्ड्स (बंद करता येत नाहीत): {ALWAYS_ON_GUARDS.join(', ')}
+            </div>
+            <div style={{fontSize: 12, color: 'var(--muted)'}}>
+              सक्रिय Flag संख्या: {(Object.keys(prefs.flagOverrides) as FeatureFlagKey[]).filter(k => isFlagEnabled(prefs, k)).length} overrides
+            </div>
           </div>
-          <div style={{fontSize: 12, color: 'var(--muted)'}}>
-            सक्रिय सुरक्षा गार्ड्स (बंद करता येत नाहीत): {ALWAYS_ON_GUARDS.join(', ')}
-          </div>
-          <div style={{fontSize: 12, color: 'var(--muted)'}}>
-            सक्रिय Flag संख्या: {(Object.keys(prefs.flagOverrides) as FeatureFlagKey[]).filter(k => isFlagEnabled(prefs, k)).length} overrides
-          </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
